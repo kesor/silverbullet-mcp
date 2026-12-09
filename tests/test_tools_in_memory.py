@@ -207,7 +207,7 @@ async def test_read_page_returns_ack_envelope_on_200() -> None:
     # The SDK surfaces the dict return under ``structured_content``
     # because the handler's return annotation is
     # ``dict[str, object]``.
-    assert result.structured_content == {
+    assert _strip_paging(_payload(result)) == {
         "body": "# hello",
         "etag": '"abc123"',
         "size_bytes": 7,
@@ -232,7 +232,7 @@ async def test_read_page_ack_envelope_is_none_when_meta_stripped() -> None:
         result = await client.call_tool("read_page", {"name": "index.md"})
 
     assert result.is_error is False
-    assert result.structured_content == {
+    assert _strip_paging(_payload(result)) == {
         "body": "body",
         "etag": None,
         "size_bytes": None,
@@ -302,7 +302,7 @@ async def test_t39_read_page_normalizes_bare_name_to_md() -> None:
         result = await client.call_tool("read_page", {"name": "Foo"})
 
     assert result.is_error is False
-    sc = result.structured_content or {}
+    sc = _payload(result) or {}
     assert sc["body"] == "# body of Foo"
     # The ``name_resolution`` envelope teaches the agent the
     # convention: ``Foo`` → ``Foo.md``, ``.md`` appended.
@@ -335,14 +335,18 @@ async def test_t39_read_page_canonical_name_is_idempotent() -> None:
         result = await client.call_tool("read_page", {"name": "Foo.md"})
 
     assert result.is_error is False
-    sc = result.structured_content or {}
+    sc = _payload(result) or {}
     assert sc["body"] == "# body of Foo"
     assert "name_resolution" not in sc
 
 
 @pytest.mark.asyncio
-async def test_t39_read_page_preserves_non_md_extension() -> None:
-    """A non-md extension (``Foo.txt``) passes through unchanged.
+async def test_t39_read_page_dotted_name_gets_md_suffix() -> None:
+    """A dotted name (``Foo.txt``) is a page name: ``Foo.txt.md`` on disk.
+
+    SilverBullet stores every page as ``<name>.md``, including
+    names with dots (``Report.shortlist``). The pre-fix helper
+    passed dotted names through, so they 404'd.
 
     T39's helper only appends ``.md`` to bare names (no ``.`` in
     the basename). A caller passing ``Foo.txt`` is signalling
@@ -351,7 +355,7 @@ async def test_t39_read_page_preserves_non_md_extension() -> None:
     clearly wrong).
     """
     def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/.fs/Foo.txt"
+        assert request.url.path == "/.fs/Foo.txt.md"
         return httpx.Response(
             200,
             text="plain text body",
@@ -363,9 +367,9 @@ async def test_t39_read_page_preserves_non_md_extension() -> None:
         result = await client.call_tool("read_page", {"name": "Foo.txt"})
 
     assert result.is_error is False
-    sc = result.structured_content or {}
+    sc = _payload(result) or {}
     assert sc["body"] == "plain text body"
-    assert "name_resolution" not in sc
+    assert sc["name_resolution"]["resolved"] == "Foo.txt.md"
 
 
 @pytest.mark.asyncio
@@ -390,7 +394,7 @@ async def test_t39_read_page_strips_whitespace() -> None:
         result = await client.call_tool("read_page", {"name": "  Foo  "})
 
     assert result.is_error is False
-    sc = result.structured_content or {}
+    sc = _payload(result) or {}
     assert sc["body"] == "body"
     assert sc["name_resolution"] == {
         "requested": "  Foo  ",
@@ -420,7 +424,7 @@ async def test_t39_read_page_normalizes_nested_path() -> None:
         result = await client.call_tool("read_page", {"name": "Areas/Foo"})
 
     assert result.is_error is False
-    sc = result.structured_content or {}
+    sc = _payload(result) or {}
     assert sc["body"] == "body"
     assert sc["name_resolution"] == {
         "requested": "Areas/Foo",
@@ -447,7 +451,7 @@ async def test_t39_page_exists_normalizes_bare_name() -> None:
         result = await client.call_tool("page_exists", {"name": "Foo"})
 
     assert result.is_error is False
-    assert result.structured_content == {"result": True}
+    assert _strip_paging(_payload(result)) == {"result": True}
 
 
 @pytest.mark.asyncio
@@ -479,7 +483,7 @@ async def test_t39_write_page_creates_md_file_for_bare_name() -> None:
         )
 
     assert result.is_error is False
-    sc = result.structured_content or {}
+    sc = _payload(result) or {}
     # ``name`` echoes the canonical name the bridge used.
     assert sc["name"] == "Foo.md"
     # ``name_resolution`` teaches the agent the convention.
@@ -491,8 +495,8 @@ async def test_t39_write_page_creates_md_file_for_bare_name() -> None:
 
 
 @pytest.mark.asyncio
-async def test_t39_write_page_preserves_non_md_extension() -> None:
-    """``write_page("Foo.txt", "hello")`` creates ``Foo.txt``.
+async def test_t39_write_page_dotted_name_gets_md_suffix() -> None:
+    """``write_page("Foo.txt", "hello")`` creates the page ``Foo.txt.md``.
 
     The extension-detection rule: ``Foo.txt`` already has a ``.``,
     so the helper doesn't append ``.md``. The agent sees
@@ -500,7 +504,7 @@ async def test_t39_write_page_preserves_non_md_extension() -> None:
     from the input).
     """
     def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/.fs/Foo.txt"
+        assert request.url.path == "/.fs/Foo.txt.md"
         return httpx.Response(
             200,
             headers={
@@ -518,9 +522,9 @@ async def test_t39_write_page_preserves_non_md_extension() -> None:
         )
 
     assert result.is_error is False
-    sc = result.structured_content or {}
-    assert sc["name"] == "Foo.txt"
-    assert "name_resolution" not in sc
+    sc = _payload(result) or {}
+    assert sc["name"] == "Foo.txt.md"
+    assert sc["name_resolution"]["suffix_added"] == ".md"
 
 
 @pytest.mark.asyncio
@@ -559,7 +563,7 @@ async def test_t39_move_page_normalizes_both_names() -> None:
         )
 
     assert result.is_error is False
-    sc = result.structured_content or {}
+    sc = _payload(result) or {}
     # Destination name is the canonical form.
     assert sc["name"] == "Bar.md"
     # Source name resolution surfaces explicitly.
@@ -596,7 +600,7 @@ async def test_t39_move_page_same_name_normalizes_both() -> None:
         )
 
     assert result.is_error is False
-    sc = result.structured_content or {}
+    sc = _payload(result) or {}
     assert sc["name"] == "Foo.md"
     # Source's name_resolution: ``Foo`` → ``Foo.md`` (because
     # that's what the helper did before the same-name comparison).
@@ -631,7 +635,7 @@ async def test_t39_list_tasks_normalizes_page_name() -> None:
         )
 
     assert result.is_error is False
-    rows = result.structured_content["result"]
+    rows = _payload(result)["result"]
     assert len(rows) == 1
     assert rows[0]["name"] == "Areas/Foo.md"
 
@@ -684,7 +688,7 @@ async def test_t39_check_task_normalizes_page_name() -> None:
         )
 
     assert result.is_error is False
-    sc = result.structured_content or {}
+    sc = _payload(result) or {}
     assert sc["name"] == "Foo.md"
     assert sc["name_resolution"] == {
         "requested": "Foo",
@@ -750,7 +754,7 @@ async def test_t39_diff_pages_normalizes_both_names() -> None:
         )
 
     assert result.is_error is False
-    payload = result.structured_content or {}
+    payload = _payload(result) or {}
     assert payload["name"]["name_resolution"] == {
         "requested": "Foo",
         "resolved": "Foo.md",
@@ -791,7 +795,7 @@ async def test_page_exists_returns_true_on_200() -> None:
     # ``structured_content`` (the same shape as ``list_pages``'s
     # list return). The agent reads ``structured_content["result"]``
     # to get the boolean.
-    assert result.structured_content == {"result": True}
+    assert _strip_paging(_payload(result)) == {"result": True}
 
 
 @pytest.mark.asyncio
@@ -813,7 +817,7 @@ async def test_page_exists_returns_false_on_404() -> None:
         result = await client.call_tool("page_exists", {"name": "missing.md"})
 
     assert result.is_error is False
-    assert result.structured_content == {"result": False}
+    assert _strip_paging(_payload(result)) == {"result": False}
 
 
 @pytest.mark.asyncio
@@ -910,7 +914,7 @@ async def test_page_exists_does_not_materialize_body() -> None:
 
     assert result.is_error is False
     # ``bool`` is the wire shape. Nothing else.
-    assert result.structured_content == {"result": True}
+    assert _strip_paging(_payload(result)) == {"result": True}
 
 
 # --- write_page --------------------------------------------------------
@@ -954,7 +958,7 @@ async def test_write_page_returns_ack_envelope_on_200() -> None:
     # ``structured_content`` (not wrapped in ``{"result": …}`` the
     # way single-value returns are — a dict return IS the
     # structured payload).
-    assert result.structured_content == {
+    assert _strip_paging(_payload(result)) == {
         "name": "index.md",
         "etag": '"abc123"',
         "size_bytes": 10,
@@ -984,7 +988,7 @@ async def test_write_page_ack_envelope_is_none_when_meta_stripped() -> None:
         )
 
     assert result.is_error is False
-    assert result.structured_content == {
+    assert _strip_paging(_payload(result)) == {
         "name": "index.md",
         "etag": None,
         "size_bytes": 10,
@@ -1132,7 +1136,7 @@ async def test_delete_page_returns_ack_envelope_on_200() -> None:
         result = await client.call_tool("delete_page", {"name": "index.md"})
 
     assert result.is_error is False
-    assert result.structured_content == {
+    assert _strip_paging(_payload(result)) == {
         "name": "index.md",
         "etag": '"abc123"',
         "size_bytes": None,
@@ -1158,7 +1162,7 @@ async def test_delete_page_ack_envelope_when_etag_header_missing() -> None:
         result = await client.call_tool("delete_page", {"name": "index.md"})
 
     assert result.is_error is False
-    assert result.structured_content == {
+    assert _strip_paging(_payload(result)) == {
         "name": "index.md",
         "etag": None,
         "size_bytes": None,
@@ -1314,7 +1318,7 @@ async def test_append_to_page_returns_ack_envelope_on_200() -> None:
         )
 
     assert result.is_error is False
-    assert result.structured_content == {
+    assert _strip_paging(_payload(result)) == {
         "name": "index.md",
         "etag": '"v2"',
         "size_bytes": 11,  # ``hello\nworld`` = 11 UTF-8 bytes
@@ -1669,7 +1673,7 @@ async def test_append_to_page_ack_envelope_when_etag_header_missing() -> None:
         )
 
     assert result.is_error is False
-    assert result.structured_content == {
+    assert _strip_paging(_payload(result)) == {
         "name": "index.md",
         "etag": None,
         "size_bytes": 11,
@@ -1726,7 +1730,7 @@ async def test_append_to_page_dry_run_returns_envelope_without_writing() -> None
     assert result.is_error is False
     # No PUT issued on the dry-run path — ``writes`` stays empty.
     assert writes == []
-    payload = result.structured_content or {}
+    payload = _payload(result) or {}
     assert payload["dry_run"] is True
     assert payload["original"] == "hello\n"
     # Body already ends in ``\\n``; no extra separator is inserted.
@@ -1772,7 +1776,7 @@ async def test_append_to_page_dry_run_inserts_separator_when_body_lacks_newline(
         )
 
     assert writes == []  # no PUT on dry-run
-    payload = result.structured_content or {}
+    payload = _payload(result) or {}
     assert payload["original"] == "goodbye"
     assert payload["patched"] == "goodbye\nhello"
 
@@ -1810,7 +1814,7 @@ async def test_append_to_page_dry_run_matching_if_match_succeeds() -> None:
 
     assert result.is_error is False
     assert writes == []
-    payload = result.structured_content or {}
+    payload = _payload(result) or {}
     assert payload["dry_run"] is True
     assert payload["patched"] == "hello\nworld"
 
@@ -1964,7 +1968,7 @@ async def test_patch_page_lines_dry_run_returns_envelope_without_writing() -> No
 
     assert result.is_error is False
     assert writes == []  # no PUT on dry-run
-    payload = result.structured_content or {}
+    payload = _payload(result) or {}
     assert payload["dry_run"] is True
     assert payload["original"] == "a\nb\nc\nd"
     assert payload["patched"] == "a\nB\nC\nd"
@@ -2011,7 +2015,7 @@ async def test_patch_page_lines_dry_run_preserves_trailing_newline() -> None:
         )
 
     assert writes == []
-    payload = result.structured_content or {}
+    payload = _payload(result) or {}
     # ``had_trailing_newline=True`` and ``new_body="a\nX"`` (non-empty)
     # → re-attach ``\\n`` → ``"a\\nX\\n"`` is what the live path
     # would write, so it's what dry-run reports.
@@ -2125,7 +2129,7 @@ async def test_patch_page_replace_dry_run_returns_envelope_without_writing() -> 
 
     assert result.is_error is False
     assert writes == []
-    payload = result.structured_content or {}
+    payload = _payload(result) or {}
     assert payload["dry_run"] is True
     assert payload["original"] == "hello world"
     assert payload["patched"] == "hello SB"
@@ -2168,7 +2172,7 @@ async def test_patch_page_replace_dry_run_replace_all_does_not_write() -> None:
         )
 
     assert writes == []
-    payload = result.structured_content or {}
+    payload = _payload(result) or {}
     assert payload["patched"] == "aYbYc"
 
 
@@ -2314,7 +2318,7 @@ async def test_patch_page_replace_dry_run_no_change_diff_is_empty() -> None:
 
     assert result.is_error is False
     assert writes == []
-    payload = result.structured_content or {}
+    payload = _payload(result) or {}
     assert payload["original"] == "hello world"
     assert payload["patched"] == "hello world"
     assert payload["diff"] == ""
@@ -2353,7 +2357,7 @@ async def test_patch_page_lines_returns_etag_on_200() -> None:
         )
 
     assert result.is_error is False
-    assert result.structured_content == {
+    assert _strip_paging(_payload(result)) == {
         "name": "index.md",
         "etag": '"v2"',
         "size_bytes": 7,  # ``a\nB\nC\nd`` = 7 UTF-8 bytes
@@ -2974,7 +2978,7 @@ async def test_patch_page_lines_ack_envelope_when_etag_header_missing() -> None:
         )
 
     assert result.is_error is False
-    assert result.structured_content == {
+    assert _strip_paging(_payload(result)) == {
         "name": "index.md",
         "etag": None,
         "size_bytes": 3,
@@ -3013,7 +3017,7 @@ async def test_patch_page_replace_returns_etag_on_200() -> None:
         )
 
     assert result.is_error is False
-    assert result.structured_content == {
+    assert _strip_paging(_payload(result)) == {
         "name": "index.md",
         "etag": '"v2"',
         "size_bytes": 8,  # ``hello SB`` = 8 UTF-8 bytes
@@ -3555,7 +3559,7 @@ async def test_patch_page_replace_ack_envelope_when_etag_header_missing() -> Non
         )
 
     assert result.is_error is False
-    assert result.structured_content == {
+    assert _strip_paging(_payload(result)) == {
         "name": "index.md",
         "etag": None,
         "size_bytes": 8,
@@ -3609,7 +3613,7 @@ async def test_list_pages_returns_file_metas_on_200() -> None:
     # avoids string-encoding fragility (the values include
     # epoch-ms integers and ``None`` placeholders that wouldn't
     # round-trip through JSON text cleanly).
-    assert result.structured_content == {
+    assert _strip_paging(_payload(result)) == {
         "result": [
             {
                 "name": "index.md",
@@ -3652,7 +3656,7 @@ async def test_list_pages_filters_by_prefix() -> None:
     # operator who needs the etag opts in to
     # ``MCP_SILVERBULLET_LIST_PAGES_HYDRATE_ETAGS=1``, see
     # the test_list_pages_hydrates_etags_* tests below).
-    assert result.structured_content == {
+    assert _strip_paging(_payload(result)) == {
         "result": [
             {
                 "name": "journal/2026-01-01.md",
@@ -3703,7 +3707,7 @@ async def test_list_pages_contains_filter() -> None:
     assert result.is_error is False
     # ``journal`` substring appears in both ``journal/…`` and
     # ``trade-journal-…``; ``index.md`` is filtered out.
-    assert result.structured_content == {
+    assert _strip_paging(_payload(result)) == {
         "result": [
             {
                 "name": "journal/2026-01-01.md",
@@ -3751,7 +3755,7 @@ async def test_list_pages_prefix_and_contains_compose() -> None:
         )
 
     assert result.is_error is False
-    assert result.structured_content == {
+    assert _strip_paging(_payload(result)) == {
         "result": [
             {
                 "name": "journal/2026-01-01.md",
@@ -3797,7 +3801,7 @@ async def test_list_pages_contains_empty_is_full_list() -> None:
 
     assert result.is_error is False
     # Full listing — the empty ``contains`` filter is a no-op.
-    assert result.structured_content == {
+    assert _strip_paging(_payload(result)) == {
         "result": [
             {
                 "name": "index.md",
@@ -3885,7 +3889,7 @@ async def test_list_pages_contains_runs_before_hydration() -> None:
         ("GET", "/.fs/journal/2026-01-01.md"),
         ("GET", "/.fs/trade-journal-2026-q1.md"),
     ]
-    assert result.structured_content == {
+    assert _strip_paging(_payload(result)) == {
         "result": [
             {
                 "name": "journal/2026-01-01.md",
@@ -3966,7 +3970,7 @@ async def test_list_pages_hydration_off_by_default_keeps_etag_none() -> None:
     assert seen == [("GET", "/.fs")]
     # All rows have ``etag=None`` (the SB payload omits the
     # field; hydration is off so we don't fetch it).
-    assert result.structured_content == {
+    assert _strip_paging(_payload(result)) == {
         "result": [
             {
                 "name": "index.md",
@@ -4061,7 +4065,7 @@ async def test_list_pages_hydrates_etags_when_opted_in() -> None:
     # Each row's etag is the hydrated value; the size /
     # timestamps come from the list payload (not the per-page
     # GET — hydration is etag-only).
-    assert result.structured_content == {
+    assert _strip_paging(_payload(result)) == {
         "result": [
             {
                 "name": "index.md",
@@ -4117,7 +4121,7 @@ async def test_list_pages_hydration_skips_rows_with_list_payload_etag() -> None:
         result = await client.call_tool("list_pages", {})
 
     assert result.is_error is False
-    assert result.structured_content == {
+    assert _strip_paging(_payload(result)) == {
         "result": [
             {
                 "name": "index.md",
@@ -4172,7 +4176,7 @@ async def test_list_pages_hydration_survives_per_page_404() -> None:
         result = await client.call_tool("list_pages", {})
 
     assert result.is_error is False
-    assert result.structured_content == {
+    assert _strip_paging(_payload(result)) == {
         "result": [
             {
                 "name": "index.md",
@@ -4229,7 +4233,7 @@ async def test_list_pages_hydration_survives_per_page_5xx() -> None:
         result = await client.call_tool("list_pages", {})
 
     assert result.is_error is False
-    rows = result.structured_content["result"]
+    rows = _payload(result)["result"]
     assert rows[0]["etag"] == '"index-etag"'
     assert rows[1]["etag"] is None
     assert rows[1]["name"] == "flaky.md"
@@ -4267,7 +4271,7 @@ async def test_list_pages_hydration_survives_per_page_timeout() -> None:
         result = await client.call_tool("list_pages", {})
 
     assert result.is_error is False
-    rows = result.structured_content["result"]
+    rows = _payload(result)["result"]
     assert rows[0]["etag"] == '"index-etag"'
     assert rows[1]["etag"] is None
     assert rows[1]["name"] == "slow.md"
@@ -4319,7 +4323,7 @@ async def test_list_pages_hydration_runs_after_prefix_filter() -> None:
     assert "/.fs/journal/2026-01-01.md" in seen_paths
     assert "/.fs/journal/2026-01-02.md" in seen_paths
     # The result is just the filtered rows.
-    names = [r["name"] for r in result.structured_content["result"]]
+    names = [r["name"] for r in _payload(result)["result"]]
     assert names == ["journal/2026-01-01.md", "journal/2026-01-02.md"]
 
 
@@ -4417,7 +4421,7 @@ async def test_move_page_returns_new_etag_on_200() -> None:
         )
 
     assert result.is_error is False
-    assert result.structured_content == {
+    assert _strip_paging(_payload(result)) == {
         "name": "new.md",  # destination, not source — per T23
         "etag": '"new-etag"',
         "size_bytes": 9,  # ``the body\n`` = 9 UTF-8 bytes
@@ -4471,7 +4475,7 @@ async def test_move_page_same_name_is_no_op() -> None:
     # The same-name no-op returns the page's read-side ack — the
     # caller gets the size / etag / timestamps without an extra
     # round trip.
-    assert result.structured_content == {
+    assert _strip_paging(_payload(result)) == {
         "name": "self.md",
         "etag": '"self-etag"',
         "size_bytes": 4,
@@ -4769,7 +4773,7 @@ async def test_move_page_ack_envelope_when_new_etag_header_missing() -> None:
         )
 
     assert result.is_error is False
-    assert result.structured_content == {
+    assert _strip_paging(_payload(result)) == {
         "name": "new.md",  # destination
         "etag": None,
         "size_bytes": 4,
@@ -4948,7 +4952,7 @@ async def test_diff_pages_page_vs_page_returns_unified_diff() -> None:
         )
 
     assert result.is_error is False
-    payload = result.structured_content or {}
+    payload = _payload(result) or {}
     # Per-page envelopes include ``name`` so the shape is parallel
     # (the second envelope's ``name`` is what the agent reads to
     # know which page the diff's right side came from).
@@ -5008,7 +5012,7 @@ async def test_diff_pages_page_vs_literal_string() -> None:
         )
 
     assert result.is_error is False
-    payload = result.structured_content or {}
+    payload = _payload(result) or {}
     assert payload["name"]["body"] == "hello\nworld\n"
     # ``other`` is ``None`` for the literal-string case — there
     # is no second page envelope to surface.
@@ -5042,7 +5046,7 @@ async def test_diff_pages_identical_bodies_yields_empty_diff() -> None:
         )
 
     assert result.is_error is False
-    payload = result.structured_content or {}
+    payload = _payload(result) or {}
     assert payload["diff"] == ""
     # Both envelopes still surface (the caller might want the
     # etag from either side for an ``if_match`` round-trip after
@@ -5309,7 +5313,7 @@ async def test_list_tasks_returns_empty_when_page_has_no_bullets() -> None:
     # ``structured_content`` (the same shape ``recent_pages`` and
     # ``pages_touching_topic`` use).
     assert result.is_error is False
-    assert result.structured_content == {"result": []}
+    assert _strip_paging(_payload(result)) == {"result": []}
 
 
 @pytest.mark.asyncio
@@ -5340,7 +5344,7 @@ async def test_list_tasks_carries_name_ref_line_state_text() -> None:
             "list_tasks", {"page": "Areas/Kanban"}
         )
 
-    sc = result.structured_content
+    sc = _payload(result)
     assert sc["result"] == [
         {"name": "Areas/Kanban.md", "ref": "Pages/Hobbies", "line": 2, "state": " ", "text": "todo with [[Pages/Hobbies]] ref"},
         {"name": "Areas/Kanban.md", "ref": None, "line": 3, "state": "x", "text": "done item"},
@@ -5369,7 +5373,7 @@ async def test_list_tasks_strips_wikilink_alias_to_target() -> None:
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool("list_tasks", {"page": "x"})
 
-    assert result.structured_content["result"][0]["ref"] == "Pages/Hobbies#card"
+    assert _payload(result)["result"][0]["ref"] == "Pages/Hobbies#card"
 
 
 @pytest.mark.asyncio
@@ -5390,7 +5394,7 @@ async def test_list_tasks_picks_first_wikilink_on_multi_ref_line() -> None:
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool("list_tasks", {"page": "x"})
 
-    [entry] = result.structured_content["result"]
+    [entry] = _payload(result)["result"]
     assert entry["ref"] == "First"
 
 
@@ -5423,7 +5427,7 @@ async def test_list_tasks_skips_frontmatter_bullets() -> None:
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool("list_tasks", {"page": "x"})
 
-    sc = result.structured_content
+    sc = _payload(result)
     # Only the real task survives; the YAML block-list items are
     # not tasks.
     assert len(sc["result"]) == 1
@@ -5466,7 +5470,7 @@ async def test_list_tasks_line_numbers_are_editor_shaped() -> None:
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool("list_tasks", {"page": "x"})
 
-    [entry] = result.structured_content["result"]
+    [entry] = _payload(result)["result"]
     assert entry["line"] == 5
 
 
@@ -5494,7 +5498,7 @@ async def test_list_tasks_nested_bullets_are_addressable() -> None:
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool("list_tasks", {"page": "x"})
 
-    sc = result.structured_content
+    sc = _payload(result)
     assert len(sc["result"]) == 3
     assert sc["result"][0]["text"] == "outer"
     assert sc["result"][1]["ref"] == "Inner1"
@@ -5683,7 +5687,7 @@ async def test_check_task_flips_todo_to_done_with_default_state() -> None:
     assert written_if_match == ['"read-etag"']
     # The T23 acknowledgement envelope — the write's meta, not
     # the read's (same carry-forward as ``append_to_page``).
-    sc = result.structured_content
+    sc = _payload(result)
     assert sc is not None
     assert sc["name"] == "p.md"
     assert sc["etag"] == '"write-etag"'
@@ -6006,7 +6010,7 @@ async def test_check_task_dry_run_returns_envelope_without_writing() -> None:
         )
 
     assert result.is_error is False
-    sc = result.structured_content
+    sc = _payload(result)
     assert sc is not None
     assert sc["dry_run"] is True
     assert sc["original"] == "- [ ] task [[Ref]] ref\n"
@@ -6252,7 +6256,7 @@ async def test_t31b_write_page_verification_passes_when_etag_unchanged() -> None
         )
 
     assert result.is_error is False
-    payload = result.structured_content or {}
+    payload = _payload(result) or {}
     assert payload.get("name") == "index.md"
     assert payload.get("etag") == '"v1"'
 
@@ -6335,7 +6339,7 @@ async def test_t31b_write_page_verification_passes_when_synthesized_etag_unchang
         # etag (both ``'"4"'``) and the helper no-ops.
         read = await client.call_tool("read_page", {"name": "index.md"})
         assert read.is_error is False
-        read_etag = (read.structured_content or {}).get("etag")
+        read_etag = (_payload(read) or {}).get("etag")
         assert read_etag is not None
         result = await client.call_tool(
             "write_page",
@@ -6350,7 +6354,7 @@ async def test_t31b_write_page_verification_passes_when_synthesized_etag_unchang
         f"raises 'concurrent edit detected' on every "
         f"successful write when SB strips the ETag header."
     )
-    payload = result.structured_content or {}
+    payload = _payload(result) or {}
     assert payload.get("name") == "index.md"
     # The synthesized etag is now ``"{size_bytes}"`` — no
     # mtime component, so it's stable across reads of the
@@ -6524,7 +6528,7 @@ async def test_t31b_dry_run_skips_verification() -> None:
         )
 
     assert result.is_error is False
-    payload = result.structured_content or {}
+    payload = _payload(result) or {}
     assert payload.get("dry_run") is True
 
 
@@ -6667,7 +6671,7 @@ async def test_create_page_returns_ack_envelope_on_200() -> None:
         )
 
     assert result.is_error is False
-    payload = result.structured_content or {}
+    payload = _payload(result) or {}
     assert payload["name"] == "new-page.md"
     assert payload["etag"] == '"abc123"'
     assert payload["size_bytes"] == 4
@@ -6676,7 +6680,7 @@ async def test_create_page_returns_ack_envelope_on_200() -> None:
 
 
 @pytest.mark.asyncio
-async def test_create_page_sends_if_match_star_to_sb() -> None:
+async def test_create_page_sends_if_none_match_star_to_sb() -> None:
     """``create_page`` always sends ``If-Match: *`` (refuse to overwrite).
 
     Locks the implementation contract: ``create_page`` delegates
@@ -6686,10 +6690,12 @@ async def test_create_page_sends_if_match_star_to_sb() -> None:
     tool exists precisely because the agent shouldn't have to
     think about the precondition.
     """
-    captured_if_match: list[str] = []
+    captured: list[tuple[str | None, str | None]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        captured_if_match.append(request.headers.get("If-Match", ""))
+        captured.append(
+            (request.headers.get("If-Match"), request.headers.get("If-None-Match"))
+        )
         return httpx.Response(200, headers={"ETag": '"v1"'})
 
     server = _build(handler)
@@ -6698,7 +6704,9 @@ async def test_create_page_sends_if_match_star_to_sb() -> None:
             "create_page", {"name": "new.md", "content": "body"}
         )
 
-    assert captured_if_match == ["*"]
+    # If-Match: * means "must exist" (RFC 9110); SB 2.12.1 answers
+    # 412 for a new page, so create_page must use If-None-Match.
+    assert captured == [(None, "*")]
 
 
 @pytest.mark.asyncio
@@ -6894,7 +6902,7 @@ async def test_prepend_to_page_happy_path_no_frontmatter() -> None:
         )
 
     assert result.is_error is False
-    payload = result.structured_content or {}
+    payload = _payload(result) or {}
     assert payload["name"] == "index.md"
 
 
@@ -7126,7 +7134,7 @@ async def test_prepend_to_page_dry_run_returns_preview_without_writing() -> None
         )
 
     assert result.is_error is False
-    payload = result.structured_content or {}
+    payload = _payload(result) or {}
     assert payload["dry_run"] is True
     assert payload["original"] == "body line\n"
     assert payload["patched"] == "HEADER\nbody line\n"
@@ -7173,7 +7181,7 @@ async def test_prepend_to_page_dry_run_does_not_invoke_t31b_verification() -> No
         )
 
     assert result.is_error is False
-    payload = result.structured_content or {}
+    payload = _payload(result) or {}
     assert payload["dry_run"] is True
 
 
@@ -8850,7 +8858,7 @@ async def test_t46_silent_overwrite_passes_on_read_modify_write_byte_growth() ->
         f"fix compares against the PUT-response etag "
         f"(the bridge's view of what it just wrote)."
     )
-    payload = result.structured_content or {}
+    payload = _payload(result) or {}
     # T23 ack envelope — the write succeeded, no
     # concurrent-edit 412 raised.
     assert payload.get("name") == "index.md"
@@ -8961,7 +8969,7 @@ async def test_t46_silent_overwrite_passes_for_write_page_same_body_back() -> No
     server = _build(handler)
     async with Client(server, raise_exceptions=True) as client:
         read = await client.call_tool("read_page", {"name": "index.md"})
-        read_etag = (read.structured_content or {}).get("etag")
+        read_etag = (_payload(read) or {}).get("etag")
         assert read_etag is not None
         result = await client.call_tool(
             "write_page",
@@ -8973,7 +8981,7 @@ async def test_t46_silent_overwrite_passes_for_write_page_same_body_back() -> No
         f"on a write-same-body. The fix should be "
         f"byte-additive for the trivial case."
     )
-    payload = result.structured_content or {}
+    payload = _payload(result) or {}
     assert payload.get("etag") == '"4"'
 
 
@@ -9034,7 +9042,7 @@ async def test_t46_silent_overwrite_passes_for_patch_page_lines_growing_page() -
         f"T46: bridge raised {_text(result)!r} on a "
         f"non-concurrent-edit patch that grew the page."
     )
-    payload = result.structured_content or {}
+    payload = _payload(result) or {}
     # The exact size depends on the patch tool's
     # trailing-newline handling; just assert that the
     # patched body landed (no error, payload present).
@@ -9218,7 +9226,7 @@ async def test_t47_auto_retry_succeeds_on_first_concurrent_edit() -> None:
         f"body, re-derived the appended body, and "
         f"succeeded on attempt 2."
     )
-    payload = result.structured_content or {}
+    payload = _payload(result) or {}
     # T23 ack envelope from attempt 2 — the size of the
     # post-attempt-2 body.
     assert payload.get("size_bytes") == 28
@@ -9880,3 +9888,124 @@ async def test_t43_successful_write_after_5xx_carries_no_cf_hint() -> None:
         )
         assert result.is_error is False
         assert "[cf_hint" not in _text(result)
+
+
+
+def _payload(result):  # type: ignore[no-untyped-def]
+    """The tool's JSON payload (text-only results since the gateway fix)."""
+    import json as _json
+
+    if result.structured_content is not None:
+        return result.structured_content
+    for block in result.content:
+        if getattr(block, "type", None) == "text":
+            try:
+                return _json.loads(block.text)
+            except ValueError:
+                return None
+    return None
+
+
+_PAGING_KEYS = ("offset", "total_chars", "complete", "next_offset", "total")
+
+
+def _strip_paging(payload):  # type: ignore[no-untyped-def]
+    if not isinstance(payload, dict):
+        return payload
+    return {k: v for k, v in payload.items() if k not in _PAGING_KEYS}
+
+
+@pytest.mark.asyncio
+async def test_results_are_sent_once_as_text_without_structured_copy() -> None:
+    """Gateway fix: one JSON text block, no duplicate structuredContent."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="x" * 3000, headers={"ETag": '"v1"'})
+
+    server = _build(handler)
+    async with Client(server, raise_exceptions=True) as client:
+        result = await client.call_tool("read_page", {"name": "big"})
+    assert result.structured_content is None
+    assert len(result.content) == 1
+    assert _payload(result)["body"] == "x" * 3000
+
+
+@pytest.mark.asyncio
+async def test_read_page_pages_large_bodies() -> None:
+    body = "a" * 20 + "é" * 20  # 'é' is 2 UTF-8 bytes
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text=body, headers={"ETag": '"v1"'})
+
+    server = _build(handler)
+    async with Client(server, raise_exceptions=True) as client:
+        first = _payload(
+            await client.call_tool("read_page", {"name": "big", "max_bytes": 30})
+        )
+        assert first["complete"] is False
+        assert first["body"] == "a" * 20 + "é" * 5
+        assert first["next_offset"] == 25
+        assert first["total_chars"] == 40
+        parts = [first["body"]]
+        offset = first["next_offset"]
+        while offset is not None:
+            chunk = _payload(
+                await client.call_tool(
+                    "read_page", {"name": "big", "offset": offset, "max_bytes": 30}
+                )
+            )
+            assert chunk["complete"] is False
+            parts.append(chunk["body"])
+            offset = chunk["next_offset"]
+        assert "".join(parts) == body
+        whole = _payload(await client.call_tool("read_page", {"name": "big"}))
+        assert whole["complete"] is True and whole["body"] == body
+
+
+@pytest.mark.asyncio
+async def test_list_pages_is_one_block_and_paginates() -> None:
+    rows = [
+        {"name": f"P/{i:03d}.md", "lastModified": 1, "created": 1, "size": 1}
+        for i in range(120)
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=rows)
+
+    server = _build(handler)
+    async with Client(server, raise_exceptions=True) as client:
+        result = await client.call_tool("list_pages", {"prefix": "P/"})
+        assert len(result.content) == 1
+        page1 = _payload(result)
+        assert page1["total"] == 120
+        assert len(page1["result"]) == 50
+        assert page1["next_offset"] == 50
+        page3 = _payload(
+            await client.call_tool("list_pages", {"prefix": "P/", "offset": 100})
+        )
+        assert [r["name"] for r in page3["result"]][-1] == "P/119.md"
+        assert page3["next_offset"] is None
+
+
+@pytest.mark.asyncio
+async def test_page_exists_keeps_result_wrapper_shape() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404)
+
+    server = _build(handler)
+    async with Client(server, raise_exceptions=True) as client:
+        result = await client.call_tool("page_exists", {"name": "nope"})
+    assert _payload(result) == {"result": False}
+
+
+@pytest.mark.asyncio
+async def test_dotted_page_name_resolves_to_md_file() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/.fs/Deep Dive.shortlist.md"
+        return httpx.Response(200, text="ok", headers={"ETag": '"v1"'})
+
+    server = _build(handler)
+    async with Client(server, raise_exceptions=True) as client:
+        result = await client.call_tool(
+            "read_page", {"name": "Deep Dive.shortlist"}
+        )
+    assert _payload(result)["body"] == "ok"

@@ -378,7 +378,7 @@ async def test_list_tasks_space_walk_returns_tasks_from_every_page(
     server = _build_with_journal(tmp_path)
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool("list_tasks", {})
-    sc = result.structured_content
+    sc = _payload(result)
     assert sc["result"] == [
         {"name": "Areas/Kanban.md", "ref": "K", "line": 1, "state": " ", "text": "kanban task [[K]]"},
         {"name": "Daily/2026-01-05.md", "ref": None, "line": 1, "state": "x", "text": "done journal task"},
@@ -396,7 +396,7 @@ async def test_list_tasks_space_walk_skips_hidden_directories(
     server = _build_with_journal(tmp_path)
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool("list_tasks", {})
-    sc = result.structured_content
+    sc = _payload(result)
     assert sc["result"] == [
         {"name": "Daily.md", "ref": None, "line": 1, "state": " ", "text": "real task"},
     ]
@@ -412,7 +412,7 @@ async def test_list_tasks_space_walk_prefix_filters_to_subtree(
     server = _build_with_journal(tmp_path)
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool("list_tasks", {"prefix": "Daily"})
-    sc = result.structured_content
+    sc = _payload(result)
     assert sc["result"] == [
         {"name": "Daily/2026-01-05.md", "ref": "J", "line": 1, "state": " ", "text": "journal task [[J]]"},
     ]
@@ -445,7 +445,7 @@ async def test_list_tasks_space_walk_returns_empty_when_space_empty(
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool("list_tasks", {})
     assert result.is_error is False
-    assert result.structured_content == {"result": []}
+    assert _payload(result) == {"result": []}
 
 
 @pytest.mark.asyncio
@@ -468,7 +468,7 @@ async def test_list_tasks_space_walk_skips_unreadable_files(
     server = _build_with_journal(tmp_path)
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool("list_tasks", {})
-    sc = result.structured_content
+    sc = _payload(result)
     assert sc["result"] == [
         {"name": "good.md", "ref": None, "line": 1, "state": " ", "text": "good task"},
     ]
@@ -671,3 +671,18 @@ def test_apply_checkbox_flip_handles_nested_bullet_indent() -> None:
         "- [ ] outer [[Outer]]\n  - [x] nested [[Nested]]\n"
     )
 
+
+
+def _payload(result):  # type: ignore[no-untyped-def]
+    """The tool's JSON payload (text-only results since the gateway fix)."""
+    import json as _json
+
+    if result.structured_content is not None:
+        return result.structured_content
+    for block in result.content:
+        if getattr(block, "type", None) == "text":
+            try:
+                return _json.loads(block.text)
+            except ValueError:
+                return None
+    return None

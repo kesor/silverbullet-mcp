@@ -146,7 +146,7 @@ async def test_live_sb_write_read_list_and_precondition() -> None:
                     # ``X-Content-Length``. ``name`` is what we asked
                     # to write. Other meta fields may or may not be
                     # populated depending on the live SB build.
-                    wpayload = written.structured_content or {}
+                    wpayload = _payload(written) or {}
                     assert wpayload.get("name") == MARKER
                     assert wpayload.get("size_bytes") == len(
                         body.encode("utf-8")
@@ -163,7 +163,7 @@ async def test_live_sb_write_read_list_and_precondition() -> None:
                         "page_exists", {"name": MARKER}
                     )
                     assert present.is_error is False, present
-                    assert (present.structured_content or {}) == {
+                    assert (_payload(present) or {}) == {
                         "result": True
                     }
 
@@ -176,7 +176,7 @@ async def test_live_sb_write_read_list_and_precondition() -> None:
                     # ``body`` (``X-Content-Length`` echo from the
                     # live SB). ``etag`` / ``last_modified_ms`` /
                     # ``created_ms`` are dropped (T24 read shape).
-                    rpayload = read_back.structured_content or {}
+                    rpayload = _payload(read_back) or {}
                     assert rpayload.get("body") == body
                     assert rpayload.get("size_bytes") == len(
                         body.encode("utf-8")
@@ -195,7 +195,7 @@ async def test_live_sb_write_read_list_and_precondition() -> None:
                     assert appended.is_error is False, appended
                     # T23 envelope: combined body is
                     # ``hello from T7 live e2e\nappended\n`` = 32 bytes.
-                    assert (appended.structured_content or {}).get(
+                    assert (_payload(appended) or {}).get(
                         "size_bytes"
                     ) == 32
 
@@ -208,7 +208,7 @@ async def test_live_sb_write_read_list_and_precondition() -> None:
                     # appended\n`` (32 bytes). Body ended in ``\n``
                     # already, so no extra separator is inserted
                     # between the two halves.
-                    assert (after_append.structured_content or {}).get(
+                    assert (_payload(after_append) or {}).get(
                         "body"
                     ) == body + "appended\n"
 
@@ -233,7 +233,7 @@ async def test_live_sb_write_read_list_and_precondition() -> None:
                     assert patched.is_error is False, patched
                     # T23 envelope: patched body is
                     # ``patched\nappended\n`` = 17 bytes (UTF-8).
-                    assert (patched.structured_content or {}).get(
+                    assert (_payload(patched) or {}).get(
                         "size_bytes"
                     ) == 17
 
@@ -242,7 +242,7 @@ async def test_live_sb_write_read_list_and_precondition() -> None:
                     )
                     assert after_patch.is_error is False, after_patch
                     # T24 envelope: body lives at ``.body``.
-                    assert (after_patch.structured_content or {}).get(
+                    assert (_payload(after_patch) or {}).get(
                         "body"
                     ) == "patched\nappended\n"
 
@@ -265,7 +265,7 @@ async def test_live_sb_write_read_list_and_precondition() -> None:
                     assert replaced.is_error is False, replaced
                     # T23 envelope: replaced body is
                     # ``hello\nappended\n`` = 15 bytes.
-                    assert (replaced.structured_content or {}).get(
+                    assert (_payload(replaced) or {}).get(
                         "size_bytes"
                     ) == 15
 
@@ -274,7 +274,7 @@ async def test_live_sb_write_read_list_and_precondition() -> None:
                     )
                     assert after_replace.is_error is False, after_replace
                     # T24 envelope: body lives at ``.body``.
-                    assert (after_replace.structured_content or {}).get(
+                    assert (_payload(after_replace) or {}).get(
                         "body"
                     ) == "hello\nappended\n"
 
@@ -295,7 +295,7 @@ async def test_live_sb_write_read_list_and_precondition() -> None:
                     # T23 envelope: ``name`` is the *destination*
                     # (``moved_name``), not the source. The body
                     # is ``hello\nappended\n`` = 15 bytes.
-                    mpayload = moved.structured_content or {}
+                    mpayload = _payload(moved) or {}
                     assert mpayload.get("name") == moved_name
                     assert mpayload.get("size_bytes") == 15
 
@@ -311,7 +311,7 @@ async def test_live_sb_write_read_list_and_precondition() -> None:
                     )
                     assert after_move_new.is_error is False, after_move_new
                     # T24 envelope: body lives at ``.body``.
-                    assert (after_move_new.structured_content or {}).get(
+                    assert (_payload(after_move_new) or {}).get(
                         "body"
                     ) == "hello\nappended\n"
 
@@ -324,7 +324,7 @@ async def test_live_sb_write_read_list_and_precondition() -> None:
                     assert move_back.is_error is False, move_back
                     # T23 envelope: moved back, ``name`` is the
                     # destination (``MARKER``).
-                    assert (move_back.structured_content or {}).get(
+                    assert (_payload(move_back) or {}).get(
                         "name"
                     ) == MARKER
 
@@ -352,7 +352,7 @@ async def test_live_sb_write_read_list_and_precondition() -> None:
                         },
                     )
                     assert dry_appended.is_error is False, dry_appended
-                    dpayload = dry_appended.structured_content or {}
+                    dpayload = _payload(dry_appended) or {}
                     assert dpayload.get("dry_run") is True
                     assert dpayload.get("original") == body
                     assert dpayload.get("patched") == body + "appended\n"
@@ -367,7 +367,7 @@ async def test_live_sb_write_read_list_and_precondition() -> None:
                     # ``original`` is what the page actually still
                     # has. Dry-run no write → ``original`` is the
                     # post-read-back body.
-                    assert (after_dry_append.structured_content or {}).get(
+                    assert (_payload(after_dry_append) or {}).get(
                         "body"
                     ) == body
 
@@ -414,7 +414,7 @@ async def test_live_sb_write_read_list_and_precondition() -> None:
                     # each row's ``name`` so the shape widening
                     # is transparent to this test (the
                     # ``name`` field position is unchanged).
-                    payload = listed.structured_content or {}
+                    payload = _payload(listed) or {}
                     names = {item["name"] for item in payload.get("result", [])}
                     assert MARKER in names
 
@@ -438,7 +438,7 @@ async def test_live_sb_write_read_list_and_precondition() -> None:
                         },
                     )
                     assert diffed.is_error is False, diffed
-                    dpayload = diffed.structured_content or {}
+                    dpayload = _payload(diffed) or {}
                     assert dpayload.get("other") is None
                     assert dpayload.get("name", {}).get("body") == body
                     # Body is ``body = "hello from T7 live e2e\n"``
@@ -469,7 +469,7 @@ async def test_live_sb_write_read_list_and_precondition() -> None:
                         {"name": MARKER, "other_name": diff_target},
                     )
                     assert diffed_pages.is_error is False, diffed_pages
-                    dp2 = diffed_pages.structured_content or {}
+                    dp2 = _payload(diffed_pages) or {}
                     assert dp2.get("name", {}).get("body") == body
                     assert dp2.get("other", {}).get("body") == body + "appended\n"
                     # No-op diff is the case the agent will hit when
@@ -484,7 +484,7 @@ async def test_live_sb_write_read_list_and_precondition() -> None:
                         {"name": MARKER, "other_name": MARKER},
                     )
                     assert same_diff.is_error is False, same_diff
-                    assert (same_diff.structured_content or {}).get("diff") == ""
+                    assert (_payload(same_diff) or {}).get("diff") == ""
                     # Cleanup the diff target so the precondition
                     # block above isn't affected.
                     await session.call_tool(
@@ -528,7 +528,7 @@ async def test_live_sb_write_read_list_and_precondition() -> None:
                     )
                     assert listed_tasks.is_error is False, listed_tasks
                     tasks_payload = (
-                        listed_tasks.structured_content or {}
+                        _payload(listed_tasks) or {}
                     ).get("result", [])
                     # Three of the four bullets have addressable
                     # states: todo / done / cancelled. The fourth
@@ -586,7 +586,7 @@ async def test_live_sb_write_read_list_and_precondition() -> None:
                         {"page": MARKER, "ref": "FirstTask", "state": "done"},
                     )
                     assert flipped.is_error is False, flipped
-                    ack = flipped.structured_content or {}
+                    ack = _payload(flipped) or {}
                     # T23 ack envelope on the write — etag,
                     # size_bytes, last_modified_ms all populated
                     # against real SB.
@@ -602,7 +602,7 @@ async def test_live_sb_write_read_list_and_precondition() -> None:
                     )
                     assert listed_after.is_error is False
                     after_tasks = (
-                        listed_after.structured_content or {}
+                        _payload(listed_after) or {}
                     ).get("result", [])
                     first = next(
                         t for t in after_tasks if t["ref"] == "FirstTask"
@@ -624,7 +624,7 @@ async def test_live_sb_write_read_list_and_precondition() -> None:
                         },
                     )
                     assert preview.is_error is False, preview
-                    pc = preview.structured_content or {}
+                    pc = _payload(preview) or {}
                     assert pc.get("dry_run") is True
                     assert "FirstTask" in (pc.get("patched") or "")
                     # Body unchanged: first task still ``[x]``.
@@ -633,7 +633,7 @@ async def test_live_sb_write_read_list_and_precondition() -> None:
                     )
                     assert listed_dry.is_error is False
                     dry_tasks = (
-                        listed_dry.structured_content or {}
+                        _payload(listed_dry) or {}
                     ).get("result", [])
                     first_dry = next(
                         t for t in dry_tasks if t["ref"] == "FirstTask"
@@ -654,7 +654,7 @@ async def test_live_sb_write_read_list_and_precondition() -> None:
                     )
                     assert listed_final.is_error is False
                     final_tasks = (
-                        listed_final.structured_content or {}
+                        _payload(listed_final) or {}
                     ).get("result", [])
                     first_final = next(
                         t for t in final_tasks if t["ref"] == "FirstTask"
@@ -756,7 +756,7 @@ async def test_if_match_stale_etag_returns_412() -> None:
                         {"name": T31_MARKER, "content": body_a},
                     )
                     assert created.is_error is False, created
-                    created_payload = created.structured_content or {}
+                    created_payload = _payload(created) or {}
                     etag_a = created_payload.get("etag")
                     last_modified_a = created_payload.get("last_modified_ms")
                     size_a = created_payload.get("size_bytes")
@@ -988,7 +988,7 @@ async def test_if_match_synthetic_etag_drifts_on_body_change() -> None:
                         {"name": T31A_MARKER, "content": body_a},
                     )
                     assert created.is_error is False, created
-                    created_payload = created.structured_content or {}
+                    created_payload = _payload(created) or {}
                     etag_a = created_payload.get("etag")
                     size_a = created_payload.get("size_bytes")
                     assert etag_a is not None, (
@@ -1032,7 +1032,7 @@ async def test_if_match_synthetic_etag_drifts_on_body_change() -> None:
                     )
                     assert read_again.is_error is False, read_again
                     etag_a_read = (
-                        read_again.structured_content or {}
+                        _payload(read_again) or {}
                     ).get("etag")
                     assert etag_a_read == etag_a, (
                         f"T31a: synthetic etag should be stable "
@@ -1053,7 +1053,7 @@ async def test_if_match_synthetic_etag_drifts_on_body_change() -> None:
                     )
                     assert second_write.is_error is False, second_write
                     etag_b = (
-                        second_write.structured_content or {}
+                        _payload(second_write) or {}
                     ).get("etag")
                     assert etag_b is not None
                     assert etag_b != etag_a, (
@@ -1173,7 +1173,7 @@ async def test_t31b_stale_if_match_succeeds_silently_on_this_sb_build() -> None:
                         {"name": T31B_MARKER, "content": body_a},
                     )
                     assert created.is_error is False, created
-                    created_payload = created.structured_content or {}
+                    created_payload = _payload(created) or {}
                     etag_a = created_payload.get("etag")
                     size_a = created_payload.get("size_bytes")
                     if etag_a is None:
@@ -1231,7 +1231,7 @@ async def test_t31b_stale_if_match_succeeds_silently_on_this_sb_build() -> None:
                         f"raised {_text(stale_write)!r}."
                     )
                     # T23 ack envelope: the write landed.
-                    spayload = stale_write.structured_content or {}
+                    spayload = _payload(stale_write) or {}
                     assert spayload.get("size_bytes") == len(
                         body_c.encode("utf-8")
                     ), (
@@ -1254,7 +1254,7 @@ async def test_t31b_stale_if_match_succeeds_silently_on_this_sb_build() -> None:
                         "read_page", {"name": T31B_MARKER}
                     )
                     assert read_back.is_error is False, read_back
-                    assert (read_back.structured_content or {}).get(
+                    assert (_payload(read_back) or {}).get(
                         "body"
                     ) == body_c
     finally:
@@ -1368,7 +1368,7 @@ async def test_t46_append_to_page_no_concurrent_edit_on_byte_growth() -> None:
                         f"pre-write etag, so a non-race write "
                         f"succeeds."
                     )
-                    apayload = appended.structured_content or {}
+                    apayload = _payload(appended) or {}
                     # T23 ack envelope: ``size_bytes`` is the
                     # combined body length. ``append_to_page``
                     # inserts a separator newline only when the
@@ -1392,7 +1392,7 @@ async def test_t46_append_to_page_no_concurrent_edit_on_byte_growth() -> None:
                         "read_page", {"name": T46_MARKER}
                     )
                     assert read_back.is_error is False, read_back
-                    assert (read_back.structured_content or {}).get(
+                    assert (_payload(read_back) or {}).get(
                         "body"
                     ) == initial_body + append_suffix
     finally:
@@ -1526,7 +1526,7 @@ async def test_t47_append_to_page_succeeds_under_concurrent_writer() -> None:
                             f"call cleanly within "
                             f"max_retries=3 attempts."
                         )
-                        apayload = appended.structured_content or {}
+                        apayload = _payload(appended) or {}
                         # T23 ack envelope — the size of the
                         # *final* body (initial + the writer's
                         # bg-writer-N lines that landed
@@ -1549,7 +1549,7 @@ async def test_t47_append_to_page_succeeds_under_concurrent_writer() -> None:
                         )
                         assert read_back.is_error is False, read_back
                         body = (
-                            read_back.structured_content or {}
+                            _payload(read_back) or {}
                         ).get("body")
                         assert body is not None, (
                             f"T47: read-back returned no body "
@@ -1649,7 +1649,7 @@ async def test_create_page_round_trip_on_empty_space() -> None:
                         {"name": T32_MARKER, "content": body},
                     )
                     assert created.is_error is False, created
-                    created_payload = created.structured_content or {}
+                    created_payload = _payload(created) or {}
                     assert created_payload.get("name") == T32_MARKER
                     # ``size_bytes`` is the UTF-8 byte count
                     # of the body we just wrote (matches the
@@ -1667,7 +1667,7 @@ async def test_create_page_round_trip_on_empty_space() -> None:
                         "read_page", {"name": T32_MARKER}
                     )
                     assert read_back.is_error is False, read_back
-                    read_payload = read_back.structured_content or {}
+                    read_payload = _payload(read_back) or {}
                     assert read_payload.get("body") == body
     finally:
         server_task.cancel()
@@ -1777,7 +1777,7 @@ async def test_prepend_to_page_round_trip_with_frontmatter() -> None:
                         "read_page", {"name": T33_MARKER}
                     )
                     assert read_back.is_error is False, read_back
-                    body = (read_back.structured_content or {}).get("body", "")
+                    body = (_payload(read_back) or {}).get("body", "")
                     expected = (
                         "---\n"
                         "title: T33 marker\n"
@@ -1900,3 +1900,19 @@ async def test_body_size_cap_fires_before_sb_round_trip() -> None:
         # fired before the PUT), but the cleanup is
         # best-effort.
         await _delete_t36_marker(sb_url, sb_token)
+
+
+
+def _payload(result):  # type: ignore[no-untyped-def]
+    """The tool's JSON payload (text-only results since the gateway fix)."""
+    import json as _json
+
+    if result.structured_content is not None:
+        return result.structured_content
+    for block in result.content:
+        if getattr(block, "type", None) == "text":
+            try:
+                return _json.loads(block.text)
+            except ValueError:
+                return None
+    return None

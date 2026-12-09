@@ -8,6 +8,36 @@ Versions correspond to the build-map (wayfinder) charts under
 `docs/wayfinder/`. The map for an in-flight version lists the open
 tickets; this file records what's already shipped.
 
+## [v1.7] — fit MCP gateway limits, create_page precondition, dotted names
+
+### Fixed
+
+- **Results were sent twice.** Every dict result went out as a JSON
+  text block *and* as `structuredContent`; list results became one text
+  block per row. Gateways that cap result size (the Grok connectors
+  gateway keeps ~20 000 text bytes and drops `structuredContent` when
+  over budget) cut `read_page` at about half the page and `list_pages`
+  at ~64 rows. Tools now register with `structured_output=False` and
+  return one JSON text block; non-dict returns keep the old
+  `{"result": value}` shape.
+- **`create_page` refused every new page.** It sent `If-Match: *`,
+  which means "only if it exists" (RFC 9110 §13.1.1); SilverBullet
+  2.12.1 answers 412 for a new page, which the tool reported as
+  "page already exists". It now sends `If-None-Match: *`.
+- **Dotted page names 404'd.** `_normalize_page_name` treated any dot in
+  the basename as an extension, so `Deep Dive.shortlist` was fetched as
+  `/.fs/Deep Dive.shortlist` although the page is
+  `Deep Dive.shortlist.md`. Now `.md` is appended unless the name
+  already ends in `.md`.
+
+### Added
+
+- `read_page(offset=0, max_bytes=15000)`: bodies are returned in chunks
+  of at most `max_bytes` UTF-8 bytes with `offset`, `total_chars`,
+  `complete` and `next_offset`.
+- `list_pages(offset=0, limit=50)`: returns `{result, total, offset,
+  next_offset}`; etag hydration runs only for the returned slice.
+
 ## [v1.4] — JWT inbound auth + discovery-surface clarity
 
 Build map: [`docs/wayfinder/map-v1.4.md`](docs/wayfinder/map-v1.4.md).

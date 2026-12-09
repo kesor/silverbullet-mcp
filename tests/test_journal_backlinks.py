@@ -64,7 +64,7 @@ def _write(tmp: Path, name: str, body: str) -> None:
 
 
 def _entries(result) -> list[dict[str, object]]:
-    return list(result.structured_content["result"])
+    return list(_payload(result)["result"])
 
 
 # --- input validation --------------------------------------------------
@@ -549,3 +549,19 @@ async def test_find_backlinks_line_numbers_are_one_indexed(
     assert result.is_error is False
     entries = _entries(result)
     assert entries[0]["line"] == 3
+
+
+
+def _payload(result):  # type: ignore[no-untyped-def]
+    """The tool's JSON payload (text-only results since the gateway fix)."""
+    import json as _json
+
+    if result.structured_content is not None:
+        return result.structured_content
+    for block in result.content:
+        if getattr(block, "type", None) == "text":
+            try:
+                return _json.loads(block.text)
+            except ValueError:
+                return None
+    return None

@@ -244,13 +244,13 @@ async def test_build_mcp_registers_journal_tools_when_gate_is_on(
         # ``{"result": …}``.
         empty = await client.call_tool("journal_histogram", {})
         assert empty.is_error is False
-        assert empty.structured_content == {}
+        assert _payload(empty) == {}
         empty = await client.call_tool("tag_summary", {})
         assert empty.is_error is False
-        assert empty.structured_content == {}
+        assert _payload(empty) == {}
         empty = await client.call_tool("recent_pages", {})
         assert empty.is_error is False
-        assert empty.structured_content == {"result": []}
+        assert _payload(empty) == {"result": []}
         # T12: ``pages_touching_topic`` no longer raises the
         # skeleton error — an empty ``tmp_path`` against an empty
         # query returns the empty result shape (``{"result": []}``,
@@ -260,7 +260,7 @@ async def test_build_mcp_registers_journal_tools_when_gate_is_on(
             "pages_touching_topic", {"query": "anything"}
         )
         assert result.is_error is False
-        assert result.structured_content == {"result": []}
+        assert _payload(result) == {"result": []}
         # T35: ``find_backlinks`` round-trips against an empty
         # ``tmp_path`` — an empty space is a valid (empty) backlink
         # graph, so the call returns ``[]`` rather than raising.
@@ -272,7 +272,7 @@ async def test_build_mcp_registers_journal_tools_when_gate_is_on(
             "find_backlinks", {"target": "anything"}
         )
         assert result.is_error is False
-        assert result.structured_content == {"result": []}
+        assert _payload(result) == {"result": []}
 
 
 # --- register_journal_tools is a no-op when the gate is off -----------
@@ -294,3 +294,19 @@ def test_register_journal_tools_no_ops_when_disabled() -> None:
     # regress to a partial registration when the disabled-config
     # short-circuit is touched.
     assert mcp is not None
+
+
+
+def _payload(result):  # type: ignore[no-untyped-def]
+    """The tool's JSON payload (text-only results since the gateway fix)."""
+    import json as _json
+
+    if result.structured_content is not None:
+        return result.structured_content
+    for block in result.content:
+        if getattr(block, "type", None) == "text":
+            try:
+                return _json.loads(block.text)
+            except ValueError:
+                return None
+    return None

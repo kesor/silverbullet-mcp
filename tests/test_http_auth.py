@@ -318,7 +318,7 @@ async def test_full_initialize_then_read_page_roundtrip_over_http() -> None:
                     # not a raw string. The body lives under
                     # ``structured_content["body"]``; ``content[0].text``
                     # is a JSON-serialized copy of the same envelope.
-                    assert call_result.structured_content == {
+                    assert {k: v for k, v in _payload(call_result).items() if k not in ("offset", "total_chars", "complete", "next_offset")} == {
                         "body": "# hello over the wire",
                         "etag": None,
                         "size_bytes": None,
@@ -492,3 +492,19 @@ async def test_jwt_mode_accepts_valid_jwt_and_rejects_expired(
             assert response.status_code == 401
             www_auth = response.headers.get("WWW-Authenticate", "")
             assert 'error="invalid_token"' in www_auth
+
+
+
+def _payload(result):  # type: ignore[no-untyped-def]
+    """The tool's JSON payload (text-only results since the gateway fix)."""
+    import json as _json
+
+    if result.structured_content is not None:
+        return result.structured_content
+    for block in result.content:
+        if getattr(block, "type", None) == "text":
+            try:
+                return _json.loads(block.text)
+            except ValueError:
+                return None
+    return None

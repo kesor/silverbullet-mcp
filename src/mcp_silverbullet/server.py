@@ -91,6 +91,7 @@ for the T3/T4/T10/T18/T19/T20/T21 decisions this implements.
 from __future__ import annotations
 
 import contextlib
+import functools
 import difflib
 import json
 import time
@@ -703,6 +704,36 @@ def _validate_nonempty_value(value: str, *, label: str) -> None:
         raise ToolError(f"{label} must not be empty")
 
 
+_READ_CHUNK_BYTES = 15000
+_LIST_PAGE_LIMIT = 50
+
+
+def _chunk_body(body: str, *, offset: int, max_bytes: int) -> dict[str, object]:
+    """Slice ``body`` (offsets in characters) to at most ``max_bytes`` UTF-8 bytes."""
+    if offset < 0:
+        raise ToolError("offset must be >= 0")
+    if max_bytes < 1:
+        raise ToolError("max_bytes must be >= 1")
+    total = len(body)
+    start = min(offset, total)
+    end = start
+    used = 0
+    for ch in body[start:]:
+        n = len(ch.encode("utf-8"))
+        if used + n > max_bytes:
+            break
+        used += n
+        end += 1
+    complete = start == 0 and end == total
+    return {
+        "body": body[start:end],
+        "offset": start,
+        "total_chars": total,
+        "complete": complete,
+        "next_offset": end if end < total else None,
+    }
+
+
 def _normalize_page_name(name: str) -> str:
     """Resolve a caller-supplied page name to SB's canonical form.
 
@@ -760,7 +791,14 @@ def _normalize_page_name(name: str) -> str:
     not the *add* direction).
     """
     stripped = name.strip()
-    if "." in stripped.rsplit("/", 1)[-1]:
+    # Only an explicit ``.md`` suffix means "already canonical".
+    # SilverBullet page names may legitimately contain dots
+    # (``Report.shortlist``, ``Notes v1.2``) and are still stored
+    # as ``<name>.md`` on disk, so a dot elsewhere in the basename
+    # must not suppress the suffix (previously ``X.shortlist`` was
+    # sent as ``/.fs/X.shortlist`` and 404'd although
+    # ``X.shortlist.md`` exists and ``list_pages`` shows it).
+    if not stripped or stripped.endswith(".md"):
         return stripped
     return stripped + ".md"
 
@@ -1566,9 +1604,15 @@ def build_mcp(
             "`patch_page_lines` / `patch_page_replace` / "
             "`move_page` / `diff_pages` / `check_task` / "
             "`list_tasks`) without a file extension are "
-            "automatically suffixed with `.md` (T39); "
-            "names with an existing extension (`Foo.txt`) "
-            "pass through unchanged. The bridge surfaces a "
+            "automatically suffixed with `.md` (T39) unless "
+            "they already end in `.md`; dotted names such as "
+            "`Report.shortlist` or `Foo.txt` are pages too "
+            "and resolve to `Report.shortlist.md` / "
+            "`Foo.txt.md`. Large results are paged: "
+            "`read_page` returns `complete`/`next_offset` "
+            "and `list_pages` returns `total`/`next_offset`; "
+            "never write back a body read with "
+            "`complete=false`. The bridge surfaces a "
             "`name_resolution` field on success envelopes "
             "when the canonical form differs from the "
             "caller's input, so an agent learns the "
@@ -1581,6 +1625,7 @@ def build_mcp(
         ),
     )
 
+    _install_text_only_tool_results(mcp)
     register_tools(
         mcp,
         sb_client,
@@ -1594,6 +1639,46 @@ def build_mcp(
     if journal is not None:
         register_journal_tools(mcp, journal)
     return mcp
+
+
+def _install_text_only_tool_results(mcp: MCPServer) -> None:
+    """Make every tool return its JSON payload exactly once.
+
+    By default the MCP SDK sends a dict/list return value twice:
+    once as a JSON ``TextContent`` block and once as
+    ``structuredContent``. List returns are worse: every row
+    becomes its own ``TextContent`` block. MCP gateways that cap
+    result size (the Grok connectors gateway keeps ~20 000 text
+    bytes and drops ``structuredContent`` when over budget)
+    therefore cut ``read_page`` at roughly half the page size and
+    ``list_pages`` at ~64 rows.
+
+    This wrapper registers every tool with
+    ``structured_output=False`` and wraps any non-dict return
+    (lists, bools) as ``{"result": value}`` - the same shape
+    the SDK used for ``structuredContent`` - so a client sees one
+    JSON text block per call with an unchanged payload shape.
+    """
+    original_tool = mcp.tool
+
+    def tool(*args, **kwargs):  # type: ignore[no-untyped-def]
+        kwargs.setdefault("structured_output", False)
+        decorate = original_tool(*args, **kwargs)
+
+        def register(fn):  # type: ignore[no-untyped-def]
+            @functools.wraps(fn)
+            async def wrapper(*a, **kw):  # type: ignore[no-untyped-def]
+                result = await fn(*a, **kw)
+                if isinstance(result, dict):
+                    return result
+                return {"result": result}
+
+            decorate(wrapper)
+            return fn
+
+        return register
+
+    mcp.tool = tool  # type: ignore[method-assign]
 
 
 def register_tools(
@@ -1673,10 +1758,19 @@ def register_tools(
             "are returned as raw markdown source, never as rendered "
             "output — the bridge is a transport, not a renderer "
             "(T41). Returns 404-equivalent ToolError if the page "
-            "is missing."
+            "is missing. Large bodies are paged: the response "
+            "carries `offset`, `total_chars`, `complete` and "
+            "`next_offset`; when `complete` is false call again "
+            "with `offset=next_offset` and concatenate. "
+            "`max_bytes` (default 15000 UTF-8 bytes) bounds one "
+            "chunk so results fit MCP gateway limits. Never "
+            "write back a body read with `complete=false`; use "
+            "the patch/append tools for big pages."
         ),
     )
-    async def read_page(name: str) -> dict[str, object]:
+    async def read_page(
+        name: str, offset: int = 0, max_bytes: int = _READ_CHUNK_BYTES
+    ) -> dict[str, object]:
         # T39: normalize the name (strip whitespace, append ``.md``
         # to bare names) before the SB round trip so an agent that
         # passes ``"Foo"`` resolves to ``Foo.md`` and gets the body
@@ -1687,6 +1781,9 @@ def register_tools(
         async with _translate_sb_errors(resolved_name):
             page = await sb_client.read_page(resolved_name)
         payload = _read_meta_to_payload(page)
+        payload.update(
+            _chunk_body(str(payload["body"]), offset=offset, max_bytes=max_bytes)
+        )
         payload.update(_name_resolution_payload(name, resolved_name))
         return payload
 
@@ -1835,12 +1932,8 @@ def register_tools(
             "{name}; use write_page to overwrite\")` (a clear "
             "next-tool hint rather than the generic 412 wording "
             "the agent would have to pattern-match on). "
-            "Implemented as `write_page(name, content, "
-            "if_match=\"*\")` + 412 → `already_exists` "
-            "translation; the underlying ``If-Match: *`` is the "
-            "same primitive `write_page` accepts as a caller-"
-            "facing argument, just specialized at the tool "
-            "boundary. `if_match` is implied (``\"*\"``); an "
+            "Implemented as a PUT with `If-None-Match: *` + "
+            "412 → `already_exists` translation. `if_match` is implied (``\"*\"``); an "
             "explicit precondition would be a misuse of the "
             "create semantic and is not exposed — agents that "
             "want to write-with-precondition call "
@@ -1896,11 +1989,16 @@ def register_tools(
         # limitation, not a hidden bug.
         async with _translate_sb_errors(resolved_name):
             try:
+                # ``If-None-Match: *`` = "only if absent". The
+                # previous ``If-Match: *`` means "only if it
+                # exists" (RFC 9110 13.1.1), so SB returned 412
+                # for every *new* page and create_page reported
+                # "already exists" exactly when it should succeed.
                 meta = await sb_client.write_page(
-                    resolved_name, content, if_match="*"
+                    resolved_name, content, if_none_match=True
                 )
             except PreconditionFailed as exc:
-                # SB honored ``If-Match`` — page definitely
+                # SB honored ``If-None-Match`` — page definitely
                 # already exists. Translate to the
                 # ``already_exists`` wording with the
                 # next-tool hint. ``from exc`` preserves
@@ -2887,7 +2985,9 @@ def register_tools(
     async def list_pages(
         prefix: str = "",
         contains: str = "",
-    ) -> list[dict[str, object]]:
+        offset: int = 0,
+        limit: int = _LIST_PAGE_LIMIT,
+    ) -> dict[str, object]:
         async with _translate_sb_errors(""):
             metas = await sb_client.list_pages()
         # Apply the prefix filter *before* hydration: visiting a
@@ -2918,13 +3018,22 @@ def register_tools(
             metas = [m for m in metas if m.name.startswith(prefix)]
         if contains:
             metas = [m for m in metas if contains in m.name]
+        if offset < 0:
+            raise ToolError("offset must be >= 0")
+        if limit < 1:
+            raise ToolError("limit must be >= 1")
+        total = len(metas)
+        metas = metas[offset : offset + limit]
         if hydrate_etags:
+            # Hydrate only the returned slice (N+1 GETs).
             metas = await _hydrate_list_etags(sb_client, metas)
-        # Project each PageMeta down to the T23 write-shape (which
-        # is also the T28 list-row shape — same projection, one
-        # helper). ``body`` is dropped because list_pages returns
-        # meta only; an agent that wants the body reads the page.
-        return [_write_meta_to_payload(m) for m in metas]
+        end = offset + len(metas)
+        return {
+            "result": [_write_meta_to_payload(m) for m in metas],
+            "total": total,
+            "offset": offset,
+            "next_offset": end if end < total else None,
+        }
 
     @mcp.tool(
         title="Diff pages",

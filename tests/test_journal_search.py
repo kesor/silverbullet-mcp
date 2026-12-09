@@ -77,7 +77,7 @@ def _write(tmp: Path, name: str, body: str) -> None:
 
 
 def _names(result) -> list[str]:
-    return [row["name"] for row in result.structured_content["result"]]
+    return [row["name"] for row in _payload(result)["result"]]
 
 
 # --- input validation --------------------------------------------------
@@ -153,7 +153,7 @@ async def test_pages_touching_topic_empty_space_returns_empty(
         )
     assert result.is_error is False
     # ``list[X]`` returns wrap in ``{"result": [...]}`` (T11 carry-forward).
-    assert result.structured_content == {"result": []}
+    assert _payload(result) == {"result": []}
 
 
 @pytest.mark.asyncio
@@ -168,7 +168,7 @@ async def test_pages_touching_topic_no_match_returns_empty(
         result = await client.call_tool(
             "pages_touching_topic", {"query": "zzz"}
         )
-    assert result.structured_content == {"result": []}
+    assert _payload(result) == {"result": []}
 
 
 # --- name match --------------------------------------------------------
@@ -193,7 +193,7 @@ async def test_pages_touching_topic_matches_name_only(
             "pages_touching_topic", {"query": "alpha"}
         )
     assert result.is_error is False
-    payload = result.structured_content["result"]
+    payload = _payload(result)["result"]
     assert len(payload) == 1
     [row] = payload
     assert row["name"] == "alpha-notes.md"
@@ -220,7 +220,7 @@ async def test_pages_touching_topic_name_match_against_relative_path(
         result = await client.call_tool(
             "pages_touching_topic", {"query": "Daily"}
         )
-    payload = result.structured_content["result"]
+    payload = _payload(result)["result"]
     assert len(payload) == 1
     assert payload[0]["name"] == "Daily/2026-01-05.md"
     assert payload[0]["match"] == "name"
@@ -257,7 +257,7 @@ async def test_pages_touching_topic_inverted_case_finds_daily_directory(
     # The two Daily/*.md files and Areas/Daily Notes.md have no body
     # match → pure "name". The aggregator has both a name match and a
     # body match (body contains "daily") → "both".
-    kinds = {row["name"]: row["match"] for row in result.structured_content["result"]}
+    kinds = {row["name"]: row["match"] for row in _payload(result)["result"]}
     assert kinds == {
         "Areas/Daily Notes.md": "name",
         "Daily/2026-01-05.md": "name",
@@ -280,7 +280,7 @@ async def test_pages_touching_topic_matches_content_only(
         result = await client.call_tool(
             "pages_touching_topic", {"query": "bridge"}
         )
-    payload = result.structured_content["result"]
+    payload = _payload(result)["result"]
     assert len(payload) == 1
     [row] = payload
     assert row["name"] == "totally-unrelated.md"
@@ -300,7 +300,7 @@ async def test_pages_touching_topic_matches_both_name_and_content(
         result = await client.call_tool(
             "pages_touching_topic", {"query": "bridge"}
         )
-    payload = result.structured_content["result"]
+    payload = _payload(result)["result"]
     assert len(payload) == 1
     [row] = payload
     assert row["match"] == "both"
@@ -327,7 +327,7 @@ async def test_pages_touching_topic_snippet_short_line_returns_line_verbatim(
         result = await client.call_tool(
             "pages_touching_topic", {"query": "shipped"}
         )
-    [row] = result.structured_content["result"]
+    [row] = _payload(result)["result"]
     assert row["snippet"] == "Bridge shipped today; ceremony at 4pm."
     assert "…" not in row["snippet"]
 
@@ -353,7 +353,7 @@ async def test_pages_touching_topic_snippet_long_line_is_windowed_with_ellipses(
         result = await client.call_tool(
             "pages_touching_topic", {"query": "KEYWORD"}
         )
-    [row] = result.structured_content["result"]
+    [row] = _payload(result)["result"]
     snippet = row["snippet"]
     # Length bounded by max + ellipses.
     assert len(snippet) <= 80 + 4, snippet  # 2 for "… ", 2 for " …"
@@ -382,7 +382,7 @@ async def test_pages_touching_topic_snippet_picks_correct_line(
         result = await client.call_tool(
             "pages_touching_topic", {"query": "marker"}
         )
-    [row] = result.structured_content["result"]
+    [row] = _payload(result)["result"]
     assert row["snippet"] == "third line, finally has the marker token"
 
 
@@ -402,7 +402,7 @@ async def test_pages_touching_topic_body_excerpt_strips_frontmatter(
             "pages_touching_topic",
             {"query": "fronmatter"},  # matches the name, not body
         )
-    [row] = result.structured_content["result"]
+    [row] = _payload(result)["result"]
     assert row["match"] == "name"
     assert row["snippet"] == "Actual content here."
 
@@ -443,7 +443,7 @@ async def test_pages_touching_topic_prefix_filters_to_subtree(
             "pages_touching_topic",
             {"query": "bridge", "prefix": "Areas"},
         )
-    payload = result.structured_content["result"]
+    payload = _payload(result)["result"]
     assert [row["name"] for row in payload] == ["Areas/Contacts/c.md"]
 
 
@@ -463,7 +463,7 @@ async def test_pages_touching_topic_skips_hidden_directories(
         result = await client.call_tool(
             "pages_touching_topic", {"query": "bridge"}
         )
-    payload = result.structured_content["result"]
+    payload = _payload(result)["result"]
     assert [row["name"] for row in payload] == ["Daily/2026-01-05.md"]
 
 
@@ -485,7 +485,7 @@ async def test_pages_touching_topic_treats_query_as_literal_substring(
         )
     # Both ``a.md`` and ``b.md`` contain the literal substring ``".*"``;
     # ``c.md`` does not. None of them is treated as a regex wildcard.
-    payload = result.structured_content["result"]
+    payload = _payload(result)["result"]
     assert sorted(row["name"] for row in payload) == ["a.md", "b.md"]
 
 
@@ -500,7 +500,7 @@ async def test_pages_touching_topic_collapses_query_whitespace(
         result = await client.call_tool(
             "pages_touching_topic", {"query": "  the\tbridge\nis "}
         )
-    [row] = result.structured_content["result"]
+    [row] = _payload(result)["result"]
     assert row["name"] == "a.md"
 
 
@@ -531,7 +531,7 @@ async def test_pages_touching_topic_uses_rg_when_available(
         result = await client.call_tool(
             "pages_touching_topic", {"query": "bridge"}
         )
-    payload = result.structured_content["result"]
+    payload = _payload(result)["result"]
     # Same hits as the Python path: name match on ``Daily/…``,
     # content-only on ``Library/static.md`` is absent (no bridge),
     # and content-only on ``Areas/Notes.md``.
@@ -579,7 +579,7 @@ async def test_pages_touching_topic_falls_back_when_rg_times_out(
         result = await client.call_tool(
             "pages_touching_topic", {"query": "bridge"}
         )
-    [row] = result.structured_content["result"]
+    [row] = _payload(result)["result"]
     assert row["name"] == "a.md"
     assert row["match"] == "content"
 
@@ -614,7 +614,7 @@ async def test_pages_touching_topic_falls_back_when_rg_fails(
         result = await client.call_tool(
             "pages_touching_topic", {"query": "bridge"}
         )
-    [row] = result.structured_content["result"]
+    [row] = _payload(result)["result"]
     assert row["name"] == "a.md"
 
 
@@ -632,7 +632,7 @@ async def test_pages_touching_topic_list_payload_is_wrapped(
         result = await client.call_tool(
             "pages_touching_topic", {"query": "bridge"}
         )
-    payload = result.structured_content
+    payload = _payload(result)
     assert isinstance(payload, dict)
     assert list(payload.keys()) == ["result"]
     assert isinstance(payload["result"], list)
@@ -673,7 +673,7 @@ async def test_pages_touching_topic_skips_files_that_disappear_between_walk_and_
         result = await client.call_tool(
             "pages_touching_topic", {"query": "bridge"}
         )
-    [row] = result.structured_content["result"]
+    [row] = _payload(result)["result"]
     assert row["name"] in {"a.md", "b.md"}
 
 
@@ -701,7 +701,7 @@ async def test_search_pages_returns_matches_with_default_limit(
         result = await client.call_tool("search_pages", {"query": "bridge"})
     assert result.is_error is False
     assert _names(result) == ["alpha.md", "mike.md", "zeta.md"]
-    for row in result.structured_content["result"]:
+    for row in _payload(result)["result"]:
         assert set(row.keys()) == {"name", "match", "snippet"}
         assert row["match"] == "content"
 
@@ -765,7 +765,7 @@ async def test_search_pages_limit_one_returns_first_match(
             "search_pages", {"query": "bridge", "limit": 1}
         )
     assert result.is_error is False
-    [row] = result.structured_content["result"]
+    [row] = _payload(result)["result"]
     assert row["name"] == "alpha.md"
 
 
@@ -868,7 +868,7 @@ async def test_search_pages_accepts_limit_at_hard_cap(
             "search_pages", {"query": "bridge", "limit": 100}
         )
     assert result.is_error is False
-    assert len(result.structured_content["result"]) == 1
+    assert len(_payload(result)["result"]) == 1
 
 
 # --- prefix filter passthrough ----------------------------------------
@@ -923,4 +923,20 @@ async def test_search_pages_no_match_returns_empty(
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool("search_pages", {"query": "zzz"})
     assert result.is_error is False
-    assert result.structured_content == {"result": []}
+    assert _payload(result) == {"result": []}
+
+
+
+def _payload(result):  # type: ignore[no-untyped-def]
+    """The tool's JSON payload (text-only results since the gateway fix)."""
+    import json as _json
+
+    if result.structured_content is not None:
+        return result.structured_content
+    for block in result.content:
+        if getattr(block, "type", None) == "text":
+            try:
+                return _json.loads(block.text)
+            except ValueError:
+                return None
+    return None
