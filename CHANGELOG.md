@@ -28,15 +28,27 @@ tickets; this file records what's already shipped.
   the basename as an extension, so `Deep Dive.shortlist` was fetched as
   `/.fs/Deep Dive.shortlist` although the page is
   `Deep Dive.shortlist.md`. Now `.md` is appended unless the name
-  already ends in `.md`.
+  already ends in `.md`. A non-`.md` file in the space is therefore
+  unreachable through the bridge, although `list_pages` still lists it
+  because SB's `GET /.fs` returns every file with an extension.
 
 ### Added
 
 - `read_page(offset=0, max_bytes=15000)`: bodies are returned in chunks
-  of at most `max_bytes` UTF-8 bytes with `offset`, `total_chars`,
-  `complete` and `next_offset`.
+  of at most `max_bytes` bytes as encoded in the JSON result, with
+  `offset`, `total_chars`, `complete` and `next_offset`. A chunk always
+  carries at least one character, so `next_offset` advances.
 - `list_pages(offset=0, limit=50)`: returns `{result, total, offset,
-  next_offset}`; etag hydration runs only for the returned slice.
+  next_offset}`; rows are sorted by name so pages do not shift between
+  calls; etag hydration runs only for the returned slice.
+
+### Breaking
+
+- `structuredContent` is no longer sent and tools publish no
+  `outputSchema`. Parse the single JSON text block.
+- `list_pages` returns an object instead of a bare list.
+- Large `read_page` results come in chunks; follow `next_offset`.
+- Dotted names without `.md` resolve to `<name>.md`.
 
 ## [v1.4] — JWT inbound auth + discovery-surface clarity
 

@@ -791,19 +791,22 @@ def _normalize_page_name(name: str) -> str:
       ``"  Foo  "`` sees the same page as ``"Foo"``; the strip
       matches the defensive stance :func:`mcp_silverbullet.journal
       ._normalize_link_target` takes on wikilink targets.
-    - **Append ``.md``** when the *basename* has no ``.`` at
-      all. ``Foo`` → ``Foo.md``; ``Projects/Foo`` →
-      ``Projects/Foo.md``. Names with at least one ``.`` in
-      the basename pass through unchanged (``Foo.txt`` stays
-      ``Foo.txt``; ``Foo.tar.gz`` stays ``Foo.tar.gz``;
-      ``.gitignore`` stays ``.gitignore``). SB doesn't store
-      multi-extension files, so the rule is mostly defensive
-      against future extensions — the only case the agent
-      routinely sees is ``*.md``, which the helper handles
-      correctly as a no-op (already has a ``.``).
+    - **Append ``.md``** unless the name already ends in ``.md``.
+      ``Foo`` → ``Foo.md``; ``Projects/Foo`` →
+      ``Projects/Foo.md``; ``Report.shortlist`` →
+      ``Report.shortlist.md``. A dot anywhere else in the name is
+      part of the page name, not a file extension: SB stores every
+      page as ``<name>.md``, so ``X.shortlist`` lives at
+      ``X.shortlist.md``. The cost of the rule is that a non-``.md``
+      file in the space (``notes.txt``) is unreachable through the
+      bridge: every name resolves to its ``.md`` sibling, and
+      ``list_pages`` still lists non-``.md`` rows because SB's
+      ``GET /.fs`` returns every file with an extension. SB never
+      resolves the suffix itself — ``/.fs`` takes the path as given
+      on the Go 2.4 server and on the Rust 2.12.1 and 3.0.1 servers.
 
     The helper is **idempotent** (calling it twice yields the
-    same value — the second call's input already has a ``.``,
+    same value — the second call's input already ends in ``.md``,
     so the append branch is a no-op), **pure** (no log output,
     no metrics, no observable side effect), and
     **non-validating**: an empty input is *not* rejected here.
@@ -1977,11 +1980,11 @@ def register_tools(
             "next-tool hint rather than the generic 412 wording "
             "the agent would have to pattern-match on). "
             "Implemented as a PUT with `If-None-Match: *` + "
-            "412 → `already_exists` translation. `if_match` is implied (``\"*\"``); an "
-            "explicit precondition would be a misuse of the "
-            "create semantic and is not exposed — agents that "
-            "want to write-with-precondition call "
-            "`write_page` directly."
+            "412 → `already_exists` translation; the bridge takes "
+            "no precondition argument here, because an explicit "
+            "precondition would be a misuse of the create "
+            "semantic — agents that want to write-with-"
+            "precondition call `write_page` directly."
         ),
     )
     async def create_page(
@@ -2011,26 +2014,15 @@ def register_tools(
         # ``ToolError`` with the remediation hint rather than a
         # deferred failure at SB.
         _check_body_size(content)
-        # ``create_page`` always uses ``if_match="*"`` to
-        # require existence (refuse to overwrite). The
-        # ``if_match="*"`` path opts out of T31b's post-
-        # write verification helper (no etag to compare
-        # against), which means on SBs that don't honor
-        # ``If-Match`` (T31's negative finding on this dev
-        # box) the silent-overwrite case is not caught by
-        # the helper. The map's T32 charter is the clean
-        # one: the ``If-Match: *`` primitive is supposed
-        # to enforce existence; on SBs that don't honor
-        # it, the primitive is broken and ``create_page``
-        # silently overwrites. A T32a follow-up could
-        # close the gap with an ``exists_page`` round trip
-        # before the PUT (extra cost on the happy path for
-        # a rare edge case), but the T32 ticket's charter
-        # is the 412 → ``already_exists`` translation
-        # only. The honest wire shape is one that maps
-        # cleanly to SBs that *do* honor ``If-Match``;
-        # the silent-overwrite case is a documented
-        # limitation, not a hidden bug.
+        # ``create_page`` sends ``If-None-Match: *`` (refuse to
+        # overwrite). That precondition has no etag to compare
+        # against, so it opts out of T31b's post-write verification
+        # helper: on an SB that ignores the precondition the PUT
+        # returns 200 and an existing page is overwritten silently.
+        # SB 2.12.1 and 3.0.1 evaluate both preconditions in
+        # ``handle_fs_put`` and answer 412 when the file exists, so
+        # the 412 → ``already_exists`` translation below is the path
+        # that runs there; the Go 2.4 server ignores both.
         async with _translate_sb_errors(resolved_name):
             try:
                 # ``If-None-Match: *`` = "only if absent". The
