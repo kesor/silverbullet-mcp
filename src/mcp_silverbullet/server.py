@@ -432,10 +432,15 @@ async def _translate_sb_errors(name: str) -> AsyncIterator[None]:
     decide whether to retry (matching ``retry_after``)
     rather than pattern-matching the raw CF JSON.
     """
+    # A server that resolves page names answers 404 / 412 with the path it
+    # resolved to, and that file name is the one the agent has to act on.
+    # A stock server sends no such header, so the caller's name stands.
     try:
         yield
     except PageNotFound as exc:
-        raise ToolError(f"page not found: {name}") from exc
+        raise ToolError(
+            f"page not found: {getattr(exc, 'resolved_path', None) or name}"
+        ) from exc
     except PreconditionFailed as exc:
         # T42: surface the contention hint when this page has hit
         # 412 N times within the sliding window. The hint is
@@ -483,6 +488,7 @@ async def _translate_sb_errors(name: str) -> AsyncIterator[None]:
         # here means "the precondition wasn't page-scoped; just
         # re-issue the call." Skipping the pointer for empty names
         # keeps the message coherent in that edge case.
+        name = getattr(exc, "resolved_path", None) or name
         if name:
             msg += f'; read_page("{name}") for the current etag and re-issue'
         if _contention_hint(name):
@@ -791,23 +797,18 @@ def _normalize_page_name(name: str) -> str:
       ``"  Foo  "`` sees the same page as ``"Foo"``; the strip
       matches the defensive stance :func:`mcp_silverbullet.journal
       ._normalize_link_target` takes on wikilink targets.
-    - **Append ``.md``** unless the name already ends in ``.md``.
-      ``Foo`` → ``Foo.md``; ``Projects/Foo`` →
-      ``Projects/Foo.md``; ``Report.shortlist`` →
-      ``Report.shortlist.md``. A dot anywhere else in the name is
-      part of the page name, not a file extension: SB stores every
-      page as ``<name>.md``, so ``X.shortlist`` lives at
-      ``X.shortlist.md``. The cost of the rule is that a non-``.md``
-      file in the space (``notes.txt``) is unreachable through the
-      bridge: every name resolves to its ``.md`` sibling, and
-      ``list_pages`` still lists non-``.md`` rows because SB's
-      ``GET /.fs`` returns every file with an extension. SB never
-      resolves the suffix itself — ``/.fs`` takes the path as given
-      on the Go 2.4 server and on the Rust 2.12.1 and 3.0.1 servers.
+    - **Leave the name alone otherwise.** The ``.md`` suffix is
+      SilverBullet's to add: :class:`SBClient` sends
+      ``X-Resolve-Page-Names: 1``, and a server carrying
+      ``page-name-resolution.patch`` resolves the path itself —
+      ``Foo`` and ``Report.shortlist`` reach ``Foo.md`` and
+      ``Report.shortlist.md``, while a real file such as
+      ``notes.txt`` keeps its own name. A stock server gets ``.md``
+      appended by the client (see :meth:`SBClient._page_path`),
+      which is the pre-v1.7 behaviour byte for byte.
 
-    The helper is **idempotent** (calling it twice yields the
-    same value — the second call's input already ends in ``.md``,
-    so the append branch is a no-op), **pure** (no log output,
+    The helper is **idempotent** (stripping twice yields the
+    same value), **pure** (no log output,
     no metrics, no observable side effect), and
     **non-validating**: an empty input is *not* rejected here.
     T40's empty-input guard runs *before* this helper at every
@@ -834,17 +835,25 @@ def _normalize_page_name(name: str) -> str:
     handles wikilink canonicalization (in the *strip* direction,
     not the *add* direction).
     """
-    stripped = name.strip()
-    # Only an explicit ``.md`` suffix means "already canonical".
-    # SilverBullet page names may legitimately contain dots
-    # (``Report.shortlist``, ``Notes v1.2``) and are still stored
-    # as ``<name>.md`` on disk, so a dot elsewhere in the basename
-    # must not suppress the suffix (previously ``X.shortlist`` was
-    # sent as ``/.fs/X.shortlist`` and 404'd although
-    # ``X.shortlist.md`` exists and ``list_pages`` shows it).
-    if not stripped or stripped.endswith(".md"):
-        return stripped
-    return stripped + ".md"
+    return name.strip()
+
+
+def _trim_md_suffix(name: str) -> str:
+    """``name`` without one trailing ``.md``."""
+    if name.endswith(".md"):
+        return name[: -len(".md")]
+    return name
+
+
+def _same_page(first: str, second: str) -> bool:
+    """Whether two names denote one SilverBullet page.
+
+    ``Foo`` and ``Foo.md`` are the same page: the suffix is optional on the
+    way in and the server adds it. Comparing trimmed names keeps
+    ``move_page("Foo", "Foo.md")`` the no-op it has always been, whatever
+    the server resolves the two names to.
+    """
+    return _trim_md_suffix(first) == _trim_md_suffix(second)
 
 
 def _name_resolution_payload(
@@ -1827,6 +1836,7 @@ def register_tools(
         resolved_name = _normalize_page_name(name)
         async with _translate_sb_errors(resolved_name):
             page = await sb_client.read_page(resolved_name)
+            resolved_name = page.name
         payload = _read_meta_to_payload(page)
         payload.update(
             _chunk_body(str(payload["body"]), offset=offset, max_bytes=max_bytes)
@@ -1942,6 +1952,7 @@ def register_tools(
             meta = await sb_client.write_page(
                 resolved_name, content, if_match=if_match
             )
+            resolved_name = meta.name
         # T31b: post-write concurrency-token verification. Runs
         # only on 200 writes where ``if_match`` was a concrete
         # etag (``"*"`` and ``None`` are no-ops per the helper's
@@ -2049,9 +2060,11 @@ def register_tools(
                 # specific to ``create_page``'s
                 # refuse-to-overwrite contract.
                 raise ToolError(
-                    f"page already exists: {resolved_name}; "
+                    "page already exists: "
+                    f"{getattr(exc, 'resolved_path', None) or resolved_name}; "
                     f"use write_page to overwrite"
                 ) from exc
+        resolved_name = meta.name
         payload = _write_meta_to_payload(meta)
         payload.update(_name_resolution_payload(name, resolved_name))
         return payload
@@ -2096,6 +2109,7 @@ def register_tools(
             meta = await sb_client.delete_page(
                 resolved_name, if_match=if_match
             )
+            resolved_name = meta.name
         # T31b: post-delete verification. Per the T31b ticket
         # docstring, ``delete_page`` gets a *lighter*
         # verification: the helper re-reads the source, hits 404
@@ -2189,8 +2203,10 @@ def register_tools(
         # iteration so the appended text lands against the
         # page's *current* state.
         async def attempt() -> dict[str, object]:
+            nonlocal resolved_name
             async with _translate_sb_errors(resolved_name):
                 page = await sb_client.read_page(resolved_name)
+                resolved_name = page.name
                 body = page.body or ""
                 new_body = (
                     body + "\n" + text
@@ -2231,6 +2247,7 @@ def register_tools(
                 meta = await sb_client.write_page(
                     resolved_name, new_body, if_match=write_if_match
                 )
+                resolved_name = meta.name
             await _verify_concurrency_token(
                 sb_client,
                 resolved_name,
@@ -2346,8 +2363,10 @@ def register_tools(
         # frontmatter-aware splice recomputes against the
         # latest body, including any concurrent edits).
         async def attempt() -> dict[str, object]:
+            nonlocal resolved_name
             async with _translate_sb_errors(resolved_name):
                 page = await sb_client.read_page(resolved_name)
+                resolved_name = page.name
                 body = page.body or ""
                 # Compute the splice per ``position``. The
                 # ``_split_frontmatter_block`` helper returns
@@ -2395,6 +2414,7 @@ def register_tools(
                 meta = await sb_client.write_page(
                     resolved_name, new_body, if_match=write_if_match
                 )
+                resolved_name = meta.name
             await _verify_concurrency_token(
                 sb_client,
                 resolved_name,
@@ -2507,8 +2527,10 @@ def register_tools(
         # numbers (and surfaces ``out of bounds`` if the
         # page has shrunk past the requested range).
         async def attempt() -> dict[str, object]:
+            nonlocal resolved_name
             async with _translate_sb_errors(resolved_name):
                 page = await sb_client.read_page(resolved_name)
+                resolved_name = page.name
                 body = page.body or ""
                 lines, had_trailing_newline = _split_body_lines(body)
                 line_count = len(lines)
@@ -2557,6 +2579,7 @@ def register_tools(
                 meta = await sb_client.write_page(
                     resolved_name, new_body, if_match=write_if_match
                 )
+                resolved_name = meta.name
             await _verify_concurrency_token(
                 sb_client,
                 resolved_name,
@@ -2665,8 +2688,10 @@ def register_tools(
         # helper doesn't catch this — see the helper's
         # docstring).
         async def attempt() -> dict[str, object]:
+            nonlocal resolved_name
             async with _translate_sb_errors(resolved_name):
                 page = await sb_client.read_page(resolved_name)
+                resolved_name = page.name
                 body = page.body or ""
                 occurrences = body.count(find)
                 if occurrences == 0:
@@ -2710,6 +2735,7 @@ def register_tools(
                 meta = await sb_client.write_page(
                     resolved_name, new_body, if_match=write_if_match
                 )
+                resolved_name = meta.name
             await _verify_concurrency_token(
                 sb_client,
                 resolved_name,
@@ -2805,10 +2831,10 @@ def register_tools(
         # dance would risk spurious 412s on the source delete (we'd
         # have just written a fresh body to ``new_name`` — which is
         # also ``name`` — so the etag from the read would be stale).
-        # Compare the *resolved* names: ``move_page("Foo", "Foo")``
-        # and ``move_page("Foo.md", "Foo")`` are both no-ops once
-        # both sides normalize to ``Foo.md``.
-        if resolved_name == resolved_new_name:
+        # Compare the names as page names: ``move_page("Foo", "Foo")`` and
+        # ``move_page("Foo", "Foo.md")`` are both no-ops, because the
+        # suffix is optional on the way in.
+        if _same_page(resolved_name, resolved_new_name):
             async with _translate_sb_errors(resolved_name):
                 # Same-name is a no-op, but a missing page would
                 # otherwise silently succeed. ``read_page`` is the
@@ -2827,6 +2853,7 @@ def register_tools(
                 # ``write_page(name, body, if_match=<etag>)``
                 # themselves.
                 page = await sb_client.read_page(resolved_name)
+                resolved_name = page.name
                 payload = _write_meta_to_payload(page)
                 payload.update(
                     _name_resolution_payload(name, resolved_name)
@@ -2845,6 +2872,7 @@ def register_tools(
         # should fail, not auto-retry; see the helper's
         # docstring on the standard-412 surface).
         async def attempt() -> dict[str, object]:
+            nonlocal resolved_name, resolved_new_name
             async with _translate_sb_errors(resolved_name):
                 # 1. Read the source body. No precondition — the source's
                 # ``If-Match`` guard lives on the delete (step 3) and is
@@ -2856,6 +2884,18 @@ def register_tools(
                 # A 404 here surfaces the standard
                 # ``page not found: {name}`` wording.
                 page = await sb_client.read_page(resolved_name)
+                resolved_name = page.name
+                if _same_page(resolved_name, resolved_new_name):
+                    # ``Foo`` and ``Foo.md`` are one page. The early check
+                    # compared the two spellings the caller passed; this
+                    # one compares what the server resolved the source to,
+                    # so a move onto the source's own page stays the no-op
+                    # it was before the server started resolving names.
+                    payload = _write_meta_to_payload(page)
+                    payload.update(
+                        _name_resolution_payload(name, resolved_name)
+                    )
+                    return payload
                 body = page.body or ""
                 # T36: cap the about-to-be-written body (the source's
                 # body, which becomes the destination's body on
@@ -2888,9 +2928,10 @@ def register_tools(
                     # or merge manually).
                     raise ToolError(
                         f"destination page already exists: "
-                        f"{resolved_new_name}; "
+                        f"{getattr(exc, 'resolved_path', None) or resolved_new_name}; "
                         f"refusing to overwrite"
                     ) from exc
+            resolved_new_name = new_meta.name
             # 3. Delete the source. This call sits outside the first
             # ``_translate_sb_errors`` block because step 2 already
             # succeeded: a 412 here means the source's etag went stale
@@ -3156,10 +3197,12 @@ def register_tools(
         # of two sockets against loopback SB.
         async with _translate_sb_errors(resolved_name):
             first = await sb_client.read_page(resolved_name)
+            resolved_name = first.name
         if other_name_given:
             assert resolved_other_name is not None
             async with _translate_sb_errors(resolved_other_name):
                 second = await sb_client.read_page(resolved_other_name)
+                resolved_other_name = second.name
             other_body = second.body or ""
         # ``difflib.unified_diff`` input order is (original, patched);
         # we diff ``first`` against ``other`` with ``first`` as the
@@ -3263,6 +3306,7 @@ def register_tools(
             # :func:`_translate_sb_errors`.
             async with _translate_sb_errors(resolved_page):
                 result = await sb_client.read_page(resolved_page)
+            resolved_page = result.name
             body = result.body or ""
             entries = _parse_tasks(resolved_page, body)
             return [
@@ -3359,11 +3403,13 @@ def register_tools(
     ) -> dict[str, object]:
 
 
+        resolved_page = _normalize_page_name(page)
         # T47: thread the entire read-modify-write block
         # through the auto-retry helper. The closure
         # re-reads on each iteration so the bullet-flip
         # lookup runs against the page's *current* state.
         async def attempt() -> dict[str, object]:
+            nonlocal resolved_page
             # Cheap, no-read input validation first. An unknown
             # `state` is almost certainly a caller typo
             # (``\"checked\"``, ``\"complete\"``, …) — surface it
@@ -3389,9 +3435,9 @@ def register_tools(
             # page name — leave it alone; the existing
             # :func:`mcp_silverbullet.journal._normalize_link_target`
             # canonicalization handles wikilink lookup.
-            resolved_page = _normalize_page_name(page)
             async with _translate_sb_errors(resolved_page):
                 result_page = await sb_client.read_page(resolved_page)
+            resolved_page = result_page.name
             # T36: cap the about-to-be-written body before the PUT.
             # The cap applies to the post-shaping body (the page
             # with the bullet flipped), which is what the PUT will
@@ -3494,6 +3540,7 @@ def register_tools(
                 meta = await sb_client.write_page(
                     resolved_page, new_body, if_match=write_if_match
                 )
+            resolved_page = meta.name
             # T31b: same post-write concurrency-token verification
             # as the other read-modify-write tools. ``write_if_match``
             # carries the auto-threaded read etag (or the caller's
@@ -3548,6 +3595,7 @@ def register_tools(
         resolved_name = _normalize_page_name(name)
         try:
             page = await sb_client.read_page(resolved_name)
+            resolved_name = page.name
         except PageNotFound as exc:
             # 404 is a ResourceNotFoundError per the SDK's two-shape
             # split: ``-32602 invalid params`` for "doesn't exist"
@@ -3562,7 +3610,8 @@ def register_tools(
             # canonical) or the normalized form (if T39 added a
             # suffix) — consistent with the success-path envelope.
             raise ResourceNotFoundError(
-                f"page not found: {resolved_name}"
+                "page not found: "
+                f"{getattr(exc, 'resolved_path', None) or resolved_name}"
             ) from exc
         except ServerError as exc:
             raise ResourceError(str(exc)) from exc

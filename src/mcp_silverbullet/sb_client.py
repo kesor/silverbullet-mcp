@@ -73,6 +73,7 @@ from __future__ import annotations
 
 import json
 import time
+import urllib.parse
 from dataclasses import dataclass
 from typing import Any
 
@@ -107,6 +108,38 @@ _WRITE_HEADERS = {
 _DELETE_HEADERS = {
     "X-Source": "external",
 }
+
+# Asks `/.fs` to read the path as a page name: a path that does not exist
+# and does not end in `.md` becomes `<path>.md`. Sent on every page
+# request, so the server's own resolution decides where a page lives and a
+# real file such as `notes.txt` still opens under its own name.
+_RESOLVE_PAGE_NAMES_HEADER = "X-Resolve-Page-Names"
+
+# The path the server resolved the request to, percent-encoded. Present only
+# on responses to a request that sent `_RESOLVE_PAGE_NAMES_HEADER`, so a
+# stock server (no `page-name-resolution.patch`) is recognisable by its
+# absence and the client falls back to appending `.md` itself.
+_RESOLVED_PATH_HEADER = "X-Resolved-Path"
+
+_MD_SUFFIX = ".md"
+
+# Sent on every page request; see `_RESOLVE_PAGE_NAMES_HEADER`.
+_RESOLVE_HEADERS = {_RESOLVE_PAGE_NAMES_HEADER: "1"}
+
+
+def _local_page_path(name: str) -> str:
+    """The path a stock server needs for page ``name``: the name plus ``.md``."""
+    if not name or name.endswith(_MD_SUFFIX):
+        return name
+    return name + _MD_SUFFIX
+
+
+def _resolved_path(response: httpx.Response) -> str | None:
+    """The path the server resolved the request to, or ``None`` for a stock server."""
+    raw = response.headers.get(_RESOLVED_PATH_HEADER)
+    if raw is None:
+        return None
+    return urllib.parse.unquote(raw)
 
 
 def _epoch_ms() -> int:
@@ -260,6 +293,14 @@ class SBClient:
         need different values pass an :class:`httpx.Timeout` directly.
     """
 
+    # Starts ``False`` so the very first request carries whatever the caller
+    # wrote: a stock SilverBullet needs ``.md`` appended. A server with
+    # `page-name-resolution.patch` answers with ``X-Resolved-Path``, which
+    # flips this to ``True`` on the instance and every later request sends
+    # the bare page name. Class default, not only an ``__init__`` assignment,
+    # so a client assembled some other way still reads ``False``.
+    _resolves_page_names = False
+
     def __init__(
         self,
         base_url: str,
@@ -278,6 +319,43 @@ class SBClient:
 
     async def aclose(self) -> None:
         await self._client.aclose()
+
+    def _page_path(self, name: str) -> str:
+        """The path to request for page ``name``.
+
+        A server that resolves page names gets the name as the caller wrote
+        it. A stock server gets ``.md`` appended, which is what its
+        ``/.fs`` handler needs.
+        """
+        if self._resolves_page_names:
+            return name
+        return _local_page_path(name)
+
+    def _note_resolution(self, response: httpx.Response, requested: str) -> str:
+        """Record whether the server resolves page names; return the path it used."""
+        resolved = _resolved_path(response)
+        if resolved is None:
+            return requested
+        self._resolves_page_names = True
+        return resolved
+
+    def _should_retry_bare(
+        self, response: httpx.Response, name: str, path: str
+    ) -> bool:
+        """Whether a 404 came from a suffix this client added out of habit.
+
+        The first request after a restart goes out with ``.md`` appended,
+        because the client has not seen the server resolve yet. On a
+        resolving server that guess turns ``notes.txt`` into
+        ``notes.txt.md``, which is a different page; the 404 still carries
+        ``X-Resolved-Path``, so the client knows a second try with the bare
+        name is worth one round trip.
+        """
+        return (
+            response.status_code == 404
+            and path != name
+            and _resolved_path(response) is not None
+        )
 
     async def __aenter__(self) -> "SBClient":
         return self
@@ -303,9 +381,18 @@ class SBClient:
 
         Raises :class:`PageNotFound` if the page is missing.
         """
-        response = await self._client.get(f"/.fs/{name}")
+        path = self._page_path(name)
+        response = await self._client.get(
+            f"/.fs/{path}", headers=dict(_RESOLVE_HEADERS)
+        )
+        resolved = self._note_resolution(response, path)
+        if self._should_retry_bare(response, name, path):
+            response = await self._client.get(
+                f"/.fs/{name}", headers=dict(_RESOLVE_HEADERS)
+            )
+            resolved = self._note_resolution(response, name)
         _raise_for_status(response)
-        return _meta_from_response(response, name, body=response.text)
+        return _meta_from_response(response, resolved, body=response.text)
 
     async def exists_page(self, name: str) -> bool:
         """Cheap existence check: ``GET /.fs/{name}`` → ``True`` / ``False``.
@@ -357,7 +444,15 @@ class SBClient:
         :class:`httpx.TimeoutException` (the SB client's standard
         exception type); the tool layer translates those too.
         """
-        response = await self._client.get(f"/.fs/{name}")
+        path = self._page_path(name)
+        response = await self._client.get(
+            f"/.fs/{path}", headers=dict(_RESOLVE_HEADERS)
+        )
+        if self._should_retry_bare(response, name, path):
+            response = await self._client.get(
+                f"/.fs/{name}", headers=dict(_RESOLVE_HEADERS)
+            )
+        self._note_resolution(response, path)
         if response.status_code == 200:
             return True
         if response.status_code == 404:
@@ -439,11 +534,21 @@ class SBClient:
         elif if_none_match:
             headers["If-None-Match"] = "*"
 
+        path = self._page_path(name)
+        headers.update(_RESOLVE_HEADERS)
         response = await self._client.put(
-            f"/.fs/{name}",
+            f"/.fs/{path}",
             content=content,
             headers=headers,
         )
+        resolved = self._note_resolution(response, path)
+        if self._should_retry_bare(response, name, path):
+            response = await self._client.put(
+                f"/.fs/{name}",
+                content=content,
+                headers=headers,
+            )
+            resolved = self._note_resolution(response, name)
         _raise_for_status(response)
         # T23: surface ``size_bytes`` from the *request* body (UTF-8
         # bytes), not from the response. The request-side
@@ -453,9 +558,9 @@ class SBClient:
         # agent that asks "how big is the page now?" gets the size of
         # what it just wrote, which matches SB's view even when the
         # response header is stripped.
-        meta = _meta_from_response(response, name)
+        meta = _meta_from_response(response, resolved)
         return PageMeta(
-            name=name,
+            name=resolved,
             etag=meta.etag,
             size_bytes=len(content.encode("utf-8")),
             last_modified_ms=meta.last_modified_ms,
@@ -498,10 +603,19 @@ class SBClient:
         headers = dict(_DELETE_HEADERS)
         if if_match is not None:
             headers["If-Match"] = if_match
+        headers.update(_RESOLVE_HEADERS)
+        path = self._page_path(name)
         response = await self._client.delete(
-            f"/.fs/{name}",
+            f"/.fs/{path}",
             headers=headers,
         )
+        resolved = self._note_resolution(response, path)
+        if self._should_retry_bare(response, name, path):
+            response = await self._client.delete(
+                f"/.fs/{name}",
+                headers=headers,
+            )
+            resolved = self._note_resolution(response, name)
         _raise_for_status(response)
         # DELETE doesn't echo ``X-*`` meta per the design doc §
         # SilverBullet client contract DELETE row — only ``ETag`` (the
@@ -510,7 +624,7 @@ class SBClient:
         # ``created_ms`` rather than fabricating them; an agent that
         # wants the timestamps of what it deleted reads the page
         # first (``read_page`` will surface them).
-        return _meta_from_response(response, name)
+        return _meta_from_response(response, resolved)
 
     async def list_pages(self) -> list[PageMeta]:
         """Return :class:`PageMeta` for every page in the space.
@@ -589,7 +703,10 @@ class SBClient:
         ``aclose`` makes the intent obvious to the next reader and
         avoids any background-task leak on a slow SB.
         """
-        async with self._client.stream("GET", f"/.fs/{name}") as response:
+        path = self._page_path(name)
+        async with self._client.stream(
+            "GET", f"/.fs/{path}", headers=dict(_RESOLVE_HEADERS)
+        ) as response:
             # ``response.headers`` is populated as soon as the
             # response-line + headers are received; we don't read
             # ``response.text`` / ``response.content`` so the body
@@ -598,8 +715,9 @@ class SBClient:
             # the connection cleanly on the way out, dropping the
             # unconsumed body — the body's been on the wire but
             # httpx never copies it into a Python string.
+            resolved = self._note_resolution(response, path)
             _raise_for_status(response)
-            return _meta_from_response(response, name, body=None)
+            return _meta_from_response(response, resolved, body=None)
 
     async def read_page_meta_safe(self, name: str) -> PageMeta | None:
         """Like :meth:`read_page_meta`, but swallows transient failures.
@@ -937,6 +1055,13 @@ def _parse_cf_error(body: str | None) -> dict[str, Any] | None:
     }
 
 
+def _requested_path(response: httpx.Response) -> str | None:
+    """The page path a `/.fs/{path}` request carried, or ``None``."""
+    path = urllib.parse.unquote(response.request.url.path)
+    prefix = "/.fs/"
+    return path[len(prefix) :] if path.startswith(prefix) else None
+
+
 def _raise_for_status(response: httpx.Response) -> None:
     """Translate SB HTTP statuses to typed exceptions.
 
@@ -962,12 +1087,21 @@ def _raise_for_status(response: httpx.Response) -> None:
     status = response.status_code
     if 200 <= status < 300:
         return
+    # A server that resolves page names reports the path it resolved to on
+    # error responses too, so the tool layer can name the file that is
+    # actually missing or preconditioned rather than the caller's spelling.
+    # A stock server says nothing, and the path the request carried stands.
+    resolved = _resolved_path(response) or _requested_path(response)
     if status == 404:
-        raise PageNotFound(f"page not found: {response.request.url}")
+        exc = PageNotFound(f"page not found: {response.request.url}")
+        exc.resolved_path = resolved
+        raise exc
     if status == 412:
-        raise PreconditionFailed(
+        exc = PreconditionFailed(
             f"precondition failed: {response.request.url}"
         )
+        exc.resolved_path = resolved
+        raise exc
     if status == 413:
         raise BodyTooLarge(
             f"body too large: limit is {_BODY_LIMIT_BYTES // (1024 * 1024)} MiB"
@@ -975,6 +1109,7 @@ def _raise_for_status(response: httpx.Response) -> None:
     if status >= 500:
         exc = ServerError(f"silverbullet error: {status}")
         exc.cf_hint = _parse_cf_error(response.text)
+        exc.resolved_path = resolved
         raise exc
     # 4xx we don't model explicitly — treat as a server-side
     # configuration drift (likely auth-related) and surface as 5xx.

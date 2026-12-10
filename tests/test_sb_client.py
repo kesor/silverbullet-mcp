@@ -76,7 +76,8 @@ async def test_read_page_returns_body_on_200() -> None:
     """
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "GET"
-        assert request.url.path == "/.fs/index"
+        # A stock server (no `X-Resolved-Path` answer) gets `.md` appended.
+        assert request.url.path == "/.fs/index.md"
         return httpx.Response(200, text="# hello")
 
     async with _client(handler) as sb:
@@ -87,7 +88,7 @@ async def test_read_page_returns_body_on_200() -> None:
     # name + body is ``None``. The dataclass is the full envelope;
     # the read tool's wire shape is the dataclass minus ``name``
     # and ``created_ms``.
-    assert page.name == "index"
+    assert page.name == "index.md"
     assert page.etag is None
     assert page.size_bytes is None
     assert page.last_modified_ms is None
@@ -209,7 +210,7 @@ async def test_write_page_round_trip_body_and_returns_etag() -> None:
         meta = await sb.write_page("index", "# new body")
 
     assert isinstance(meta, PageMeta)
-    assert meta.name == "index"
+    assert meta.name == "index.md"
     assert meta.etag == '"abc123"'
     assert meta.last_modified_ms == 1700000000123
     assert meta.created_ms == 1700000000000
@@ -722,7 +723,7 @@ async def test_delete_page_round_trip_and_returns_etag() -> None:
         meta = await sb.delete_page("index")
 
     assert meta.etag == '"abc123"'
-    assert meta.name == "index"
+    assert meta.name == "index.md"
     # DELETE doesn't echo ``X-*`` per the design doc; the bridge
     # surfaces ``None`` rather than fabricating.
     assert meta.size_bytes is None
@@ -748,7 +749,7 @@ async def test_delete_page_uses_delete_method() -> None:
     async with _client(handler) as sb:
         await sb.delete_page("index")
 
-    assert seen == [("DELETE", "/.fs/index")]
+    assert seen == [("DELETE", "/.fs/index.md")]
 
 
 @pytest.mark.asyncio
@@ -799,7 +800,7 @@ async def test_delete_page_returns_none_when_etag_header_missing() -> None:
     assert meta.size_bytes is None
     assert meta.last_modified_ms is None
     assert meta.created_ms is None
-    assert meta.name == "anything"
+    assert meta.name == "anything.md"
 
 
 @pytest.mark.asyncio
@@ -867,7 +868,7 @@ async def test_exists_page_returns_true_on_200() -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "GET"
-        assert request.url.path == "/.fs/index"
+        assert request.url.path == "/.fs/index.md"
         return httpx.Response(200, text="# body content")
 
     async with _client(handler) as sb:
@@ -890,7 +891,7 @@ async def test_exists_page_returns_false_on_404() -> None:
     """
 
     def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/.fs/missing"
+        assert request.url.path == "/.fs/missing.md"
         return httpx.Response(404, text="page not found")
 
     async with _client(handler) as sb:
@@ -972,7 +973,7 @@ async def test_exists_page_uses_get_method() -> None:
     async with _client(handler) as sb:
         await sb.exists_page("index")
 
-    assert seen == [("GET", "/.fs/index")]
+    assert seen == [("GET", "/.fs/index.md")]
 
 
 # --- list_pages --------------------------------------------------------
@@ -1254,7 +1255,7 @@ async def test_read_page_meta_returns_headers_only() -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "GET"
-        assert request.url.path == "/.fs/index"
+        assert request.url.path == "/.fs/index.md"
         return httpx.Response(
             200,
             content=big_body.encode("utf-8"),
@@ -1277,7 +1278,7 @@ async def test_read_page_meta_returns_headers_only() -> None:
     # contract, not the body-length math (that's covered by
     # :func:`test_read_page_meta_extracts_meta_from_response_headers`
     # below).
-    assert meta.name == "index"
+    assert meta.name == "index.md"
     assert meta.etag == '"abc123"'
     assert meta.last_modified_ms == 1700000000123
     assert meta.created_ms == 1700000000000
@@ -1304,7 +1305,7 @@ async def test_read_page_meta_returns_nones_when_headers_stripped() -> None:
     async with _client(handler) as sb:
         meta = await sb.read_page_meta("anything")
 
-    assert meta.name == "anything"
+    assert meta.name == "anything.md"
     assert meta.etag is None
     assert meta.size_bytes is None
     assert meta.last_modified_ms is None
@@ -1410,7 +1411,7 @@ async def test_read_page_meta_safe_returns_meta_on_200() -> None:
         result = await sb.read_page_meta_safe("index")
 
     assert result is not None
-    assert result.name == "index"
+    assert result.name == "index.md"
     assert result.etag == '"abc"'
     assert result.size_bytes == 100
     assert result.body is None
