@@ -14,7 +14,8 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 - Removed ticket-history docstrings and comments, the wayfinder maps
   and the design and competitive docs. The README now covers only
   running the server.
-- The five edit tools share one read-edit-write helper.
+- The five edit tools share one read-edit-write helper. `SBClient._send`
+  now holds the page-name resolution and bare-name retry for every verb.
 
 ### Fixed
 
@@ -41,10 +42,13 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 - **Dotted page names 404'd.** `_normalize_page_name` treated any dot in
   the basename as an extension, so `Deep Dive.shortlist` was fetched as
   `/.fs/Deep Dive.shortlist` although the page is
-  `Deep Dive.shortlist.md`. Now `.md` is appended unless the name
-  already ends in `.md`. A non-`.md` file in the space is therefore
-  unreachable through the bridge, although `list_pages` still lists it
-  because SB's `GET /.fs` returns every file with an extension.
+  `Deep Dive.shortlist.md`. Page names are now resolved by SilverBullet:
+  every page request carries `X-Resolve-Page-Names: 1`, and a server
+  with `page-name-resolution.patch` reads the path as a page name and
+  answers with the path it used in `X-Resolved-Path`. `Foo` reaches
+  `Foo.md`, `Report.shortlist` reaches `Report.shortlist.md`, and a real
+  file such as `notes.txt` keeps its own name. A stock server gets `.md`
+  appended by the client, unchanged from v1.6.
 
 ### Added
 

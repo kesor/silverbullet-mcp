@@ -94,8 +94,9 @@ async def _translate_sb_errors(name: str) -> AsyncIterator[None]:
     try:
         yield
     except PageNotFound as exc:
-        raise ToolError(f"page not found: {name}") from exc
+        raise ToolError(f"page not found: {exc.resolved_path or name}") from exc
     except PreconditionFailed as exc:
+        name = exc.resolved_path or name
         msg = "precondition failed; check if_match/if_none_match"
         if name:
             msg += f'; read_page("{name}") for the current etag and re-issue'
@@ -200,12 +201,14 @@ def _chunk_body(body: str, *, offset: int, max_bytes: int) -> dict[str, object]:
     }
 
 
-# Dotted names (Report.shortlist) are pages too; only a .md suffix is canonical.
+# SilverBullet resolves page names (adds .md); the client appends it for a stock server.
 def _normalize_page_name(name: str) -> str:
-    stripped = name.strip()
-    if not stripped or stripped.endswith(".md"):
-        return stripped
-    return stripped + ".md"
+    return name.strip()
+
+
+def _same_page(first: str, second: str) -> bool:
+    """Foo and Foo.md are one page."""
+    return first.removesuffix(".md") == second.removesuffix(".md")
 
 
 def _name_resolution_payload(
@@ -405,10 +408,11 @@ def build_mcp(
         debug=(log_level == "DEBUG"),
         log_level=log_level,  # type: ignore[arg-type]
         instructions=(
-            "SilverBullet pages over MCP. Page names get .md appended "
-            "unless they already end in .md, so Report.shortlist and "
-            "Foo.txt resolve to Report.shortlist.md and Foo.txt.md; when "
-            "the name changes, the result carries name_resolution. Large "
+            "SilverBullet pages over MCP. SilverBullet resolves page names: "
+            "Foo and Report.shortlist reach Foo.md and Report.shortlist.md, "
+            "and a file that exists keeps its own name (notes.txt). A "
+            "stock server only gets .md appended. When the name changes, "
+            "the result carries name_resolution. Large "
             "results are paged: read_page returns complete/next_offset and "
             "list_pages returns total/next_offset. Never write back a body "
             "read with complete=false. Journal tools exist only when the "
@@ -475,28 +479,34 @@ def register_tools(
         dry_run: bool,
         max_retries: int,
     ) -> dict[str, object]:
-        resolved_name = _normalize_page_name(name)
-        resolution = _name_resolution_payload(name, resolved_name)
+        requested = _normalize_page_name(name)
 
         async def attempt() -> dict[str, object]:
-            async with _translate_sb_errors(resolved_name):
-                page = await sb_client.read_page(resolved_name)
+            async with _translate_sb_errors(requested):
+                page = await sb_client.read_page(requested)
+                resolved = page.name
                 body = page.body or ""
                 new_body = edit(body)
                 if dry_run:
                     _validate_if_match_on_read(page.etag, if_match)
-                    return {**_dry_run_payload(body, new_body), **resolution}
+                    return {
+                        **_dry_run_payload(body, new_body),
+                        **_name_resolution_payload(name, resolved),
+                    }
                 write_if_match = if_match if if_match is not None else page.etag
                 meta = await sb_client.write_page(
-                    resolved_name, new_body, if_match=write_if_match
+                    resolved, new_body, if_match=write_if_match
                 )
             await _verify_concurrency_token(
                 sb_client,
-                resolved_name,
+                meta.name,
                 post_write_meta=meta,
                 expected_etag=write_if_match,
             )
-            return {**_write_meta_to_payload(meta), **resolution}
+            return {
+                **_write_meta_to_payload(meta),
+                **_name_resolution_payload(name, meta.name),
+            }
 
         return await _auto_retry_on_concurrent_edit(attempt, max_retries=max_retries)
 
@@ -523,6 +533,7 @@ def register_tools(
         resolved_name = _normalize_page_name(name)
         async with _translate_sb_errors(resolved_name):
             page = await sb_client.read_page(resolved_name)
+        resolved_name = page.name
         payload = _read_meta_to_payload(page)
         payload.update(
             _chunk_body(str(payload["body"]), offset=offset, max_bytes=max_bytes)
@@ -578,6 +589,7 @@ def register_tools(
             meta = await sb_client.write_page(
                 resolved_name, content, if_match=if_match
             )
+        resolved_name = meta.name
         await _verify_concurrency_token(
             sb_client,
             resolved_name,
@@ -611,9 +623,10 @@ def register_tools(
                 )
             except PreconditionFailed as exc:
                 raise ToolError(
-                    f"page already exists: {resolved_name}; "
+                    f"page already exists: {exc.resolved_path or resolved_name}; "
                     f"use write_page to overwrite"
                 ) from exc
+        resolved_name = meta.name
         payload = _write_meta_to_payload(meta)
         payload.update(_name_resolution_payload(name, resolved_name))
         return payload
@@ -637,6 +650,7 @@ def register_tools(
             meta = await sb_client.delete_page(
                 resolved_name, if_match=if_match
             )
+        resolved_name = meta.name
         await _verify_concurrency_token(
             sb_client,
             resolved_name,
@@ -807,9 +821,10 @@ def register_tools(
         _validate_nonempty_name(new_name)
         resolved_name = _normalize_page_name(name)
         resolved_new_name = _normalize_page_name(new_name)
-        if resolved_name == resolved_new_name:
+        if _same_page(resolved_name, resolved_new_name):
             async with _translate_sb_errors(resolved_name):
                 page = await sb_client.read_page(resolved_name)
+                resolved_name = page.name
                 payload = _write_meta_to_payload(page)
                 payload.update(
                     _name_resolution_payload(name, resolved_name)
@@ -817,8 +832,14 @@ def register_tools(
                 return payload
 
         async def attempt() -> dict[str, object]:
+            nonlocal resolved_name, resolved_new_name
             async with _translate_sb_errors(resolved_name):
                 page = await sb_client.read_page(resolved_name)
+                resolved_name = page.name
+                if _same_page(resolved_name, resolved_new_name):
+                    payload = _write_meta_to_payload(page)
+                    payload.update(_name_resolution_payload(name, resolved_name))
+                    return payload
                 body = page.body or ""
                 _check_body_size(body)
                 try:
@@ -828,9 +849,10 @@ def register_tools(
                 except PreconditionFailed as exc:
                     raise ToolError(
                         f"destination page already exists: "
-                        f"{resolved_new_name}; "
+                        f"{exc.resolved_path or resolved_new_name}; "
                         f"refusing to overwrite"
                     ) from exc
+            resolved_new_name = new_meta.name
             try:
                 await sb_client.delete_page(
                     resolved_name, if_match=if_match
@@ -882,8 +904,8 @@ def register_tools(
             "defaults to 50. Call again with offset=next_offset until it "
             "is null. etag is null unless the server sets "
             "MCP_SILVERBULLET_LIST_PAGES_HYDRATE_ETAGS=1. Rows are files:"
-            " a non-.md row cannot be read, because names resolve to "
-            "name.md. Filters match page names only; body search is "
+            " a non-.md row is readable only when SilverBullet resolves "
+            "page names. Filters match page names only; body search is "
             "search_pages, which exists only when the server enables "
             "journal tools."
         ),
@@ -943,10 +965,12 @@ def register_tools(
         )
         async with _translate_sb_errors(resolved_name):
             first = await sb_client.read_page(resolved_name)
+        resolved_name = first.name
         if other_name_given:
             assert resolved_other_name is not None
             async with _translate_sb_errors(resolved_other_name):
                 second = await sb_client.read_page(resolved_other_name)
+            resolved_other_name = second.name
             other_body = second.body or ""
         first_body = first.body or ""
         diff = "".join(
@@ -1002,7 +1026,7 @@ def register_tools(
             async with _translate_sb_errors(resolved_page):
                 result = await sb_client.read_page(resolved_page)
             body = result.body or ""
-            entries = _parse_tasks(resolved_page, body)
+            entries = _parse_tasks(result.name, body)
             return [
                 {
                     "name": entry.name,
@@ -1076,9 +1100,10 @@ def register_tools(
         resolved_name = _normalize_page_name(name)
         try:
             page = await sb_client.read_page(resolved_name)
+            resolved_name = page.name
         except PageNotFound as exc:
             raise ResourceNotFoundError(
-                f"page not found: {resolved_name}"
+                f"page not found: {exc.resolved_path or resolved_name}"
             ) from exc
         except ServerError as exc:
             raise ResourceError(str(exc)) from exc

@@ -33,7 +33,7 @@ FACTS = {
     "check_task": ["case-sensitive", "patch_page_lines"],
     **{name: ["dry_run", "max_retries", "if_match"] for name in EDIT_TOOLS},
 }
-INSTRUCTION_FACTS = ["Foo.txt.md", "name_resolution", "complete=false"]
+INSTRUCTION_FACTS = ["notes.txt", "stock server", "name_resolution", "complete=false"]
 DESCRIPTION_BUDGET = 7500
 TICKET_TAG = re.compile(r"\b(T\d{1,3}[a-z]?|v1\.\d)\b")
 

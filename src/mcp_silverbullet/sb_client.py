@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+import urllib.parse
 from dataclasses import dataclass
 from typing import Any
 
@@ -22,13 +23,29 @@ _DELETE_HEADERS = {
     "X-Source": "external",
 }
 
+# Every page request asks SB to resolve the path as a page name. A patched
+# server (page-name-resolution.patch) answers with X-Resolved-Path; a stock
+# server doesn't, so the client appends .md itself.
+_RESOLVE_HEADERS = {"X-Resolve-Page-Names": "1"}
+_RESOLVED_PATH_HEADER = "X-Resolved-Path"
+
+
+def _resolved_path(response: httpx.Response) -> str | None:
+    raw = response.headers.get(_RESOLVED_PATH_HEADER)
+    return None if raw is None else urllib.parse.unquote(raw)
+
+
+def _requested_path(response: httpx.Response) -> str | None:
+    path = urllib.parse.unquote(response.request.url.path)
+    return path[len("/.fs/") :] if path.startswith("/.fs/") else None
+
 
 def _epoch_ms() -> int:
     return time.time_ns() // 1_000_000
 
 
 class SBError(Exception):
-    ...
+    resolved_path: str | None = None
 
 
 class PageNotFound(SBError):
@@ -64,6 +81,9 @@ class PageMeta:
 
 
 class SBClient:
+    # False until a response carries X-Resolved-Path; then names go out bare.
+    _resolves_page_names = False
+
     def __init__(
         self,
         base_url: str,
@@ -89,13 +109,51 @@ class SBClient:
     async def __aexit__(self, *exc: Any) -> None:
         await self.aclose()
 
+    def _page_path(self, name: str) -> str:
+        if self._resolves_page_names or not name or name.endswith(".md"):
+            return name
+        return name + ".md"
+
+    def _note_resolution(self, response: httpx.Response, requested: str) -> str:
+        resolved = _resolved_path(response)
+        if resolved is None:
+            return requested
+        self._resolves_page_names = True
+        return resolved
+
+    async def _send(
+        self, method: str, name: str, **kwargs: Any
+    ) -> tuple[httpx.Response, str]:
+        """Send a page request; return the response and the path SB used.
+
+        The first request goes out with .md appended. On a resolving server
+        that turns notes.txt into notes.txt.md, so a 404 that carries
+        X-Resolved-Path is retried once with the bare name.
+        """
+        path = self._page_path(name)
+        headers = {**kwargs.pop("headers", {}), **_RESOLVE_HEADERS}
+        response = await self._client.request(
+            method, f"/.fs/{path}", headers=headers, **kwargs
+        )
+        resolved = self._note_resolution(response, path)
+        if (
+            response.status_code == 404
+            and path != name
+            and _resolved_path(response) is not None
+        ):
+            response = await self._client.request(
+                method, f"/.fs/{name}", headers=headers, **kwargs
+            )
+            resolved = self._note_resolution(response, name)
+        return response, resolved
+
     async def read_page(self, name: str) -> PageMeta:
-        response = await self._client.get(f"/.fs/{name}")
+        response, resolved = await self._send("GET", name)
         _raise_for_status(response)
-        return _meta_from_response(response, name, body=response.text)
+        return _meta_from_response(response, resolved, body=response.text)
 
     async def exists_page(self, name: str) -> bool:
-        response = await self._client.get(f"/.fs/{name}")
+        response, _ = await self._send("GET", name)
         if response.status_code == 200:
             return True
         if response.status_code == 404:
@@ -122,15 +180,13 @@ class SBClient:
         elif if_none_match:
             headers["If-None-Match"] = "*"
 
-        response = await self._client.put(
-            f"/.fs/{name}",
-            content=content,
-            headers=headers,
+        response, resolved = await self._send(
+            "PUT", name, content=content, headers=headers
         )
         _raise_for_status(response)
-        meta = _meta_from_response(response, name)
+        meta = _meta_from_response(response, resolved)
         return PageMeta(
-            name=name,
+            name=resolved,
             etag=meta.etag,
             size_bytes=len(content.encode("utf-8")),
             last_modified_ms=meta.last_modified_ms,
@@ -146,12 +202,9 @@ class SBClient:
         headers = dict(_DELETE_HEADERS)
         if if_match is not None:
             headers["If-Match"] = if_match
-        response = await self._client.delete(
-            f"/.fs/{name}",
-            headers=headers,
-        )
+        response, resolved = await self._send("DELETE", name, headers=headers)
         _raise_for_status(response)
-        return _meta_from_response(response, name)
+        return _meta_from_response(response, resolved)
 
     async def list_pages(self) -> list[PageMeta]:
         response = await self._client.get(
@@ -168,9 +221,13 @@ class SBClient:
         ]
 
     async def read_page_meta(self, name: str) -> PageMeta:
-        async with self._client.stream("GET", f"/.fs/{name}") as response:
+        path = self._page_path(name)
+        async with self._client.stream(
+            "GET", f"/.fs/{path}", headers=_RESOLVE_HEADERS
+        ) as response:
+            resolved = self._note_resolution(response, path)
             _raise_for_status(response)
-            return _meta_from_response(response, name, body=None)
+            return _meta_from_response(response, resolved, body=None)
 
     async def read_page_meta_safe(self, name: str) -> PageMeta | None:
         try:
@@ -278,20 +335,17 @@ def _raise_for_status(response: httpx.Response) -> None:
     status = response.status_code
     if 200 <= status < 300:
         return
+    exc: SBError
     if status == 404:
-        raise PageNotFound(f"page not found: {response.request.url}")
-    if status == 412:
-        raise PreconditionFailed(
-            f"precondition failed: {response.request.url}"
-        )
-    if status == 413:
+        exc = PageNotFound(f"page not found: {response.request.url}")
+    elif status == 412:
+        exc = PreconditionFailed(f"precondition failed: {response.request.url}")
+    elif status == 413:
         raise BodyTooLarge(
             f"body too large: limit is {_BODY_LIMIT_BYTES // (1024 * 1024)} MiB"
         )
-    if status >= 500:
+    else:
         exc = ServerError(f"silverbullet error: {status}")
         exc.cf_hint = _parse_cf_error(response.text)
-        raise exc
-    exc = ServerError(f"silverbullet error: {status}")
-    exc.cf_hint = _parse_cf_error(response.text)
+    exc.resolved_path = _resolved_path(response) or _requested_path(response)
     raise exc

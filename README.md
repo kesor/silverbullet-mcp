@@ -20,7 +20,10 @@ shape, paging, preconditions and errors.
   directly): `search_pages`, `pages_touching_topic`, `find_backlinks`,
   `journal_histogram`, `tag_summary`, `recent_pages`
 
-Page names get `.md` appended unless they already end in `.md`.
+SilverBullet resolves page names: every request carries
+`X-Resolve-Page-Names: 1`, and a server with `page-name-resolution.patch`
+maps `Foo` to `Foo.md` and keeps real files like `notes.txt`. A stock
+server gets `.md` appended by the bridge.
 `read_page` and `list_pages` page their results; follow `next_offset`
 until it is `null`.
 
