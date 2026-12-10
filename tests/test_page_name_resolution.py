@@ -1,13 +1,4 @@
-"""Page-name resolution between the bridge and a resolving SilverBullet.
-
-A SilverBullet carrying ``page-name-resolution.patch`` reads ``/.fs/{path}``
-as a page name when the request sends ``X-Resolve-Page-Names: 1``: a path
-that does not exist and does not end in ``.md`` becomes ``<path>.md``, and
-the response reports the path it used in ``X-Resolved-Path``. These tests
-run the bridge against a fake server built to that contract, so the
-bridge's half — which names it sends, what it does with the answer, and
-what a stock server still gets — is covered without a real SilverBullet.
-"""
+"""The bridge against a fake SilverBullet that resolves page names (X-Resolved-Path)."""
 
 from __future__ import annotations
 
@@ -27,8 +18,6 @@ RESOURCE_URL = "http://bridge.test/mcp"
 
 
 class FakeSpace:
-    """A SilverBullet space behind ``/.fs``, with the patch's resolution rule."""
-
     def __init__(self, files: dict[str, str]) -> None:
         self.files = dict(files)
         self.requests: list[tuple[str, str]] = []
@@ -49,7 +38,7 @@ class FakeSpace:
                 for name, body in sorted(self.files.items())
             ]
             return httpx.Response(200, json=rows)
-        assert path.startswith("/.fs/"), path
+        assert path.startswith("/.fs/")
         name = path[len("/.fs/") :]
         self.requests.append((request.method, name))
         resolving = request.headers.get("X-Resolve-Page-Names") == "1"
@@ -93,12 +82,6 @@ async def _call(space: FakeSpace, tool: str, args: dict[str, object]):
 
 @pytest.mark.asyncio
 async def test_read_page_lets_the_server_resolve_the_name() -> None:
-    """``Foo`` reaches ``Foo.md``, and the bridge stops guessing the suffix.
-
-    The first call still carries ``.md``, because the client has not seen
-    the server resolve yet. The answer teaches it, and the second call
-    sends the bare name.
-    """
     space = FakeSpace({"Foo.md": "# body of Foo"})
 
     first = await _call(space, "read_page", {"name": "Foo"})
@@ -110,31 +93,23 @@ async def test_read_page_lets_the_server_resolve_the_name() -> None:
         "suffix_added": ".md",
     }
 
-    # From the second call on the request carries the caller's name.
     await _call(space, "read_page", {"name": "Bar"})
     assert space.requests[-1] == ("GET", "Bar")
 
 
 @pytest.mark.asyncio
 async def test_read_page_reaches_a_real_non_md_file() -> None:
-    """A file named ``notes.txt`` opens under its own name.
-
-    The pre-patch bridge always appended ``.md``, so this file was
-    unreachable: ``notes.txt.md`` is not ``notes.txt``.
-    """
     space = FakeSpace({"notes.txt": "plain text"})
 
     result = await _call(space, "read_page", {"name": "notes.txt"})
     assert result.is_error is False
     assert _payload(result)["body"] == "plain text"
-    # Nothing was appended: the caller's name is the file's name.
     assert "name_resolution" not in _payload(result)
     assert space.requests[-1] == ("GET", "notes.txt")
 
 
 @pytest.mark.asyncio
 async def test_read_page_retries_the_bare_name_once() -> None:
-    """The first request for a non-md name costs one 404, then succeeds."""
     space = FakeSpace({"notes.txt": "plain text"})
 
     await _call(space, "read_page", {"name": "notes.txt"})
@@ -143,7 +118,6 @@ async def test_read_page_retries_the_bare_name_once() -> None:
 
 @pytest.mark.asyncio
 async def test_write_page_creates_the_md_sibling_of_a_dotted_name() -> None:
-    """``X.shortlist`` writes ``X.shortlist.md``, and the payload says so."""
     space = FakeSpace({})
 
     result = await _call(
@@ -156,7 +130,6 @@ async def test_write_page_creates_the_md_sibling_of_a_dotted_name() -> None:
 
 @pytest.mark.asyncio
 async def test_write_page_overwrites_the_resolved_page() -> None:
-    """A write to ``Foo`` after the server resolved ``Foo.md`` hits that file."""
     space = FakeSpace({"Foo.md": "old"})
 
     await _call(space, "read_page", {"name": "Foo"})
@@ -169,7 +142,6 @@ async def test_write_page_overwrites_the_resolved_page() -> None:
 
 @pytest.mark.asyncio
 async def test_create_page_reports_the_resolved_name_on_collision() -> None:
-    """``create_page("Foo")`` refuses when ``Foo.md`` exists."""
     space = FakeSpace({"Foo.md": "already here"})
 
     await _call(space, "read_page", {"name": "Foo"})
@@ -212,17 +184,15 @@ async def test_every_page_request_asks_for_resolution() -> None:
     await _call(space, "write_page", {"name": "Foo", "content": "x"})
     await _call(space, "delete_page", {"name": "Foo"})
 
-    assert space.resolve_requests, "no page request sent the opt-in header"
+    assert space.resolve_requests
     assert all(space.resolve_requests)
 
 
 @pytest.mark.asyncio
 async def test_stock_server_keeps_the_appended_suffix() -> None:
-    """A server without the patch never resolves, so the bridge appends ``.md``."""
     space = FakeSpace({"Foo.md": "body"})
 
     def stock_handler(request: httpx.Request) -> httpx.Response:
-        # A stock server answers exactly the path it was given.
         response = space.handler(request)
         response.headers.pop("x-resolved-path", None)
         return response
