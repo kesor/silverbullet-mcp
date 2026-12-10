@@ -707,20 +707,61 @@ def _validate_nonempty_value(value: str, *, label: str) -> None:
 _READ_CHUNK_BYTES = 15000
 _LIST_PAGE_LIMIT = 50
 
+# Characters the JSON serializer emits unescaped, one byte each.
+_JSON_PLAIN = frozenset(
+    chr(code) for code in range(0x20, 0x7F) if chr(code) not in '"\\'
+)
 
-def _chunk_body(body: str, *, offset: int, max_bytes: int) -> dict[str, object]:
-    """Slice ``body`` (offsets in characters) to at most ``max_bytes`` UTF-8 bytes."""
+
+def _json_encoded_len(ch: str) -> int:
+    """Bytes ``ch`` occupies inside the JSON string the SDK emits.
+
+    The SDK serializes a tool result with ``pydantic_core.to_json``,
+    which escapes the same characters as ``json.dumps(...,
+    ensure_ascii=False)``: ``"`` and ``\\`` gain a backslash, control
+    characters become ``\\n`` / ``\\u00XX``, everything else is raw
+    UTF-8. Gateways cap the text block, so a chunk bound has to count
+    the escaped form and not the raw body bytes.
+    """
+    if ch in _JSON_PLAIN:
+        return 1
+    return len(json.dumps(ch, ensure_ascii=False).encode("utf-8")) - 2
+
+
+def _check_paging(
+    offset: int, *, limit: int | None = None, max_bytes: int | None = None
+) -> None:
+    """Reject out-of-range paging arguments before any SB round trip."""
     if offset < 0:
         raise ToolError("offset must be >= 0")
-    if max_bytes < 1:
+    if limit is not None and limit < 1:
+        raise ToolError("limit must be >= 1")
+    if max_bytes is not None and max_bytes < 1:
         raise ToolError("max_bytes must be >= 1")
+
+
+def _chunk_body(body: str, *, offset: int, max_bytes: int) -> dict[str, object]:
+    """Slice ``body`` (offsets in characters) to at most ``max_bytes`` bytes.
+
+    ``max_bytes`` counts each character as it appears in the JSON text
+    block (see :func:`_json_encoded_len`), because that block is what
+    an MCP gateway caps. Plain ASCII fills a chunk to ``max_bytes``; a
+    chunk of quotes or newlines stops sooner.
+
+    A chunk carries at least one character whenever the body has one
+    left, so ``next_offset`` always advances. The one character can be
+    longer than ``max_bytes`` (at most 6 bytes); without this rule a
+    caller looping on ``next_offset`` never gets past a character that
+    does not fit.
+    """
+    _check_paging(offset, max_bytes=max_bytes)
     total = len(body)
     start = min(offset, total)
     end = start
     used = 0
     for ch in body[start:]:
-        n = len(ch.encode("utf-8"))
-        if used + n > max_bytes:
+        n = _json_encoded_len(ch)
+        if used + n > max_bytes and end > start:
             break
         used += n
         end += 1
@@ -1760,12 +1801,14 @@ def register_tools(
             "(T41). Returns 404-equivalent ToolError if the page "
             "is missing. Large bodies are paged: the response "
             "carries `offset`, `total_chars`, `complete` and "
-            "`next_offset`; when `complete` is false call again "
-            "with `offset=next_offset` and concatenate. "
-            "`max_bytes` (default 15000 UTF-8 bytes) bounds one "
-            "chunk so results fit MCP gateway limits. Never "
-            "write back a body read with `complete=false`; use "
-            "the patch/append tools for big pages."
+            "`next_offset`; call again with `offset=next_offset` "
+            "until `next_offset` is null and concatenate the "
+            "chunks. `complete` is true only when one chunk holds "
+            "the whole body. `max_bytes` (default 15000) bounds "
+            "the `body` chunk as encoded in this JSON result, so "
+            "results fit MCP gateway limits. Never write back a "
+            "body read with `complete=false`; use the patch/append "
+            "tools for big pages."
         ),
     )
     async def read_page(

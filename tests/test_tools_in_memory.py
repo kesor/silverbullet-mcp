@@ -10009,3 +10009,66 @@ async def test_dotted_page_name_resolves_to_md_file() -> None:
             "read_page", {"name": "Deep Dive.shortlist"}
         )
     assert _payload(result)["body"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_read_page_chunk_bound_holds_on_the_wire() -> None:
+    """Each chunk's JSON text block stays within ``max_bytes`` plus the envelope.
+
+    The gateway caps the text block, not the raw body, so ``"``,
+    ``\\`` and newlines have to count as their escaped length. The
+    body here is mostly escapable characters, so a bound on raw body
+    bytes would overshoot ``max_bytes`` on every chunk.
+    """
+    body = ('"quoted line\\n' * 60) + ("日本語のテキスト\n" * 20)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text=body, headers={"ETag": '"v1"'})
+
+    server = _build(handler)
+    max_bytes = 400
+    # Keys, indentation and the metadata fields around ``body``.
+    envelope_bytes = 600
+    parts = []
+    offset = 0
+    async with Client(server, raise_exceptions=True) as client:
+        while offset is not None:
+            result = await client.call_tool(
+                "read_page",
+                {"name": "big", "offset": offset, "max_bytes": max_bytes},
+            )
+            text = result.content[0].text
+            assert len(text.encode("utf-8")) <= max_bytes + envelope_bytes
+            chunk = json.loads(text)
+            parts.append(chunk["body"])
+            offset = chunk["next_offset"]
+
+    assert "".join(parts) == body
+
+
+@pytest.mark.asyncio
+async def test_read_page_chunk_always_advances() -> None:
+    """A character longer than ``max_bytes`` still comes back, once.
+
+    ``next_offset`` has to move on every call, or a caller looping on
+    it reads the same empty chunk forever.
+    """
+    body = "é\nx"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text=body, headers={"ETag": '"v1"'})
+
+    server = _build(handler)
+    async with Client(server, raise_exceptions=True) as client:
+        first = _payload(
+            await client.call_tool("read_page", {"name": "x", "max_bytes": 1})
+        )
+        assert first["body"] == "é"
+        assert first["next_offset"] == 1
+        second = _payload(
+            await client.call_tool(
+                "read_page", {"name": "x", "offset": 1, "max_bytes": 1}
+            )
+        )
+        assert second["body"] == "\n"
+        assert second["next_offset"] == 2
