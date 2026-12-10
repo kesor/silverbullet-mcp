@@ -4,9 +4,23 @@ All notable changes to `mcp-silverbullet` are recorded here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 the project adheres to [Semantic Versioning](https://semver.org/).
 
-Versions correspond to the build-map (wayfinder) charts under
-`docs/wayfinder/`. The map for an in-flight version lists the open
-tickets; this file records what's already shipped.
+## [Unreleased] — cut prose and bloat
+
+### Changed
+
+- Tool descriptions are about 72% shorter (24.2k to 6.8k characters).
+  Input schemas are unchanged. A test now checks that each description
+  keeps the facts an agent needs, and that the total stays under budget.
+- Removed ticket-history docstrings and comments, the wayfinder maps
+  and the design and competitive docs. The README now covers only
+  running the server.
+- The five edit tools share one read-edit-write helper.
+
+### Fixed
+
+- `check_task` failed with an AssertionError when non-ASCII text came
+  before the task: it sliced the body by character index using UTF-8
+  byte offsets. It now also keeps the spacing around the marker as is.
 
 ## [v1.7] — fit MCP gateway limits, create_page precondition, dotted names
 
@@ -52,7 +66,6 @@ tickets; this file records what's already shipped.
 
 ## [v1.4] — JWT inbound auth + discovery-surface clarity
 
-Build map: [`docs/wayfinder/map-v1.4.md`](docs/wayfinder/map-v1.4.md).
 **Status: T37 + T38 shipped 2026-08-31; v1.4 destination reached** —
 the inbound auth surface widened from "one shared secret" to a JWT
 mode that validates per-user tokens against an IdP's JWKS
@@ -181,7 +194,6 @@ per-user SB credentials to thread off of.
 
 ## [Unreleased] — v1.5 (agent-experience hardening)
 
-Build map: [`docs/wayfinder/map-v1.5.md`](docs/wayfinder/map-v1.5.md).
 **Status: T39 + T40 + T41 + T42 + T43 + T44 shipped
 2026-08-31; v1.5 destination reached** — the
 `.md`-suffix split closes via T39's
@@ -569,7 +581,6 @@ agent learns the convention rather than continuing to retype.
 
 ## [Unreleased] — v1.6 (412 retry guidance on the bridge surface)
 
-Build map: [`docs/wayfinder/map-v1.6.md`](docs/wayfinder/map-v1.6.md).
 **Status: T45 + T46 + T47 shipped 2026-09-01; v1.6 destination reached**.
 v1.5
 shipped the contention-window signal (T42) and the synthesized-etag
@@ -741,7 +752,6 @@ tool's name on the standard path.
 
 ## [v1.3] — agent-grade discovery + edit hygiene
 
-Build map: [`docs/wayfinder/map-v1.3.md`](docs/wayfinder/map-v1.3.md).
 **Status: T31 / T31a / T31b / T32 / T33 / T34 / T35 / T36
 shipped (2026-08-30); v1.3 destination reached** — T31 closed
 **negatively** on 2026-08-30, prompting the T31a + T31b follow-ups
@@ -1126,7 +1136,6 @@ destination is reached.
 
 ## [v1.2] — agent-facing QOL + bullet primitives
 
-Build map: [`docs/wayfinder/map-v1.2.md`](docs/wayfinder/map-v1.2.md).
 **Status: destination reached** — every ticket on the v1.2 map
 (T23–T30) is closed; the bridge now exposes twelve tools.
 
@@ -1405,7 +1414,6 @@ Build map: [`docs/wayfinder/map-v1.2.md`](docs/wayfinder/map-v1.2.md).
 
 ## [v1.1] — full CRUD + editing
 
-Build map: [`docs/wayfinder/map-v1.1.md`](docs/wayfinder/map-v1.1.md).
 
 ### Added
 
@@ -1434,7 +1442,6 @@ Build map: [`docs/wayfinder/map-v1.1.md`](docs/wayfinder/map-v1.1.md).
 
 ## [v1.0] — minimal runnable bridge
 
-Build map: [`docs/wayfinder/map.md`](docs/wayfinder/map.md).
 
 ### Added
 
