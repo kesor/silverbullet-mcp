@@ -325,16 +325,32 @@ The helper is `_normalize_page_name(name)` in
 `src/mcp_silverbullet/server.py` — pure, idempotent,
 surface-level invisible when the caller already passes
 a canonical name (no `name_resolution` field added).
-Every name gets `.md` appended unless it already ends
-in `.md`, so `Report.shortlist` resolves to
-`Report.shortlist.md` and `Foo.txt` to `Foo.txt.md`;
-nested paths (`Areas/Foo`) get the `.md` appended only
-to the leaf segment. A non-`.md` file in the space is
-therefore unreachable through the bridge, although
-`list_pages` still lists it because SB's `GET /.fs`
-returns every file with an extension. SB never resolves
-the suffix itself: `/.fs` takes the path as given on the
-Go 2.4 server and on the Rust 2.12.1 and 3.0.1 servers. Threading is documented per-tool
+
+**v1.7 moved the `.md` decision to the server.** A stock
+`/.fs` takes the path as given (Go 2.4.1, Rust 2.12.1 and
+3.0.1 alike), so a client that holds a page name has to
+guess the suffix, and a real file such as `notes.txt` can
+never be addressed by its own name. The deployed
+SilverBullet carries `page-name-resolution.patch`
+(`~/src/nix/modules/services/silverbullet/`): a `/.fs`
+request that sets `X-Resolve-Page-Names: 1` gets page
+semantics, where a path that does not exist and does not
+end in `.md` becomes `<path>.md`, and the response reports
+the path it used in `X-Resolved-Path`. Every other client
+keeps exact-path semantics.
+
+The bridge sends that header on every page request. Against
+a resolving server it therefore sends the name the caller
+wrote and reports the server's answer as `name_resolution`;
+`Report.shortlist` reaches `Report.shortlist.md` and
+`notes.txt` reaches `notes.txt`. Against a stock server the
+client appends `.md` itself (`SBClient._page_path`), which
+is the pre-v1.7 behaviour byte for byte. The first request
+after a restart still carries `.md` (the client has not seen
+the server resolve yet); a 404 that comes back with
+`X-Resolved-Path` is answered by one retry with the bare
+name, which is what makes `notes.txt` reachable on that
+first call. Threading is documented per-tool
 in the `src/mcp_silverbullet/server.py` handler
 docstrings. **v1.5 added doc clarifications (T41)** on
 three points: `read_page`'s description notes that

@@ -6,6 +6,15 @@ side-car on loopback; it does not provision tunnels.
 
 Architecture and threat model: [`docs/design.md`](docs/design.md).
 
+Page names are resolved by SilverBullet, not by this bridge. Every page
+request carries `X-Resolve-Page-Names: 1`, and a server carrying
+`page-name-resolution.patch` (see `~/src/nix/modules/services/silverbullet/`)
+reads the path as a page name: `Foo` and `Report.shortlist` reach
+`Foo.md` and `Report.shortlist.md`, and a real file such as `notes.txt`
+keeps its own name. The server reports the path it used in
+`X-Resolved-Path`, which the bridge echoes as `name_resolution`. Against
+a stock SilverBullet the bridge appends `.md` itself, exactly as before.
+
 ## What it exposes
 
 **Fourteen tools + one resource template.** Every write tool returns
