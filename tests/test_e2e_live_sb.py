@@ -35,6 +35,7 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp_silverbullet.journal import JournalConfig
 from mcp_silverbullet.sb_client import SBClient
 from mcp_silverbullet.main import Settings, serve
+from tool_results import payload as _payload
 
 MARKER = "e2e-mcp-silverbullet-marker.md"
 INBOUND_TOKEN = "e2e-live-sb-inbound-token"
@@ -405,8 +406,8 @@ async def test_live_sb_write_read_list_and_precondition() -> None:
                         f"list_pages against live SB: "
                         f"{listed.content[0].text if listed.content else listed}"
                     )
-                    # ``list_pages`` returns structured content
-                    # (T28: ``list[{name, etag, size_bytes,
+                    # ``list_pages`` returns the T28 row envelope
+                    # (``list[{name, etag, size_bytes,
                     # last_modified_ms, created_ms}]`` — the same
                     # envelope family the read/write tools use);
                     # the wire shape is ``{"result": [...]}`` per
@@ -1901,18 +1902,3 @@ async def test_body_size_cap_fires_before_sb_round_trip() -> None:
         # best-effort.
         await _delete_t36_marker(sb_url, sb_token)
 
-
-
-def _payload(result):  # type: ignore[no-untyped-def]
-    """The tool's JSON payload (text-only results since the gateway fix)."""
-    import json as _json
-
-    if result.structured_content is not None:
-        return result.structured_content
-    for block in result.content:
-        if getattr(block, "type", None) == "text":
-            try:
-                return _json.loads(block.text)
-            except ValueError:
-                return None
-    return None

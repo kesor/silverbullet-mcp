@@ -52,6 +52,7 @@ from mcp_silverbullet.journal import (
 )
 from mcp_silverbullet.sb_client import SBClient
 from mcp_silverbullet.server import build_mcp
+from tool_results import payload as _payload
 
 
 TOKEN = "test-secret-do-not-use-in-prod"
@@ -671,18 +672,3 @@ def test_apply_checkbox_flip_handles_nested_bullet_indent() -> None:
         "- [ ] outer [[Outer]]\n  - [x] nested [[Nested]]\n"
     )
 
-
-
-def _payload(result):  # type: ignore[no-untyped-def]
-    """The tool's JSON payload (text-only results since the gateway fix)."""
-    import json as _json
-
-    if result.structured_content is not None:
-        return result.structured_content
-    for block in result.content:
-        if getattr(block, "type", None) == "text":
-            try:
-                return _json.loads(block.text)
-            except ValueError:
-                return None
-    return None

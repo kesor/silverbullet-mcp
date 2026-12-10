@@ -13,7 +13,7 @@ with synthetic ``*.md`` files (one with daily-journal filename +
 frontmatter tags, one with a non-dated name, one with no frontmatter,
 one in a subdirectory, one in a hidden directory to confirm it's
 skipped). Each assertion is on the wire payload (``is_error``,
-``structured_content``, error text) so a future SDK rename of the
+the JSON payload, error text) so a future SDK rename of the
 registry attribute doesn't break the test.
 """
 
@@ -29,6 +29,7 @@ from mcp.client import Client
 from mcp_silverbullet.journal import JournalConfig
 from mcp_silverbullet.sb_client import SBClient
 from mcp_silverbullet.server import build_mcp
+from tool_results import payload as _payload
 
 
 TOKEN = "test-secret-do-not-use-in-prod"
@@ -370,18 +371,3 @@ async def test_recent_pages_skips_hidden_directories(tmp_path: Path) -> None:
     names = [row["name"] for row in _payload(result)["result"]]
     assert names == ["Daily/2026-01-05.md"]
 
-
-
-def _payload(result):  # type: ignore[no-untyped-def]
-    """The tool's JSON payload (text-only results since the gateway fix)."""
-    import json as _json
-
-    if result.structured_content is not None:
-        return result.structured_content
-    for block in result.content:
-        if getattr(block, "type", None) == "text":
-            try:
-                return _json.loads(block.text)
-            except ValueError:
-                return None
-    return None

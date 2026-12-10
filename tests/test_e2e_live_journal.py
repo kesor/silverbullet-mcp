@@ -29,6 +29,7 @@ from mcp.client.streamable_http import streamable_http_client
 
 from mcp_silverbullet.journal import JournalConfig
 from mcp_silverbullet.main import Settings, serve
+from tool_results import payload as _payload
 
 INBOUND_TOKEN = "e2e-live-journal-inbound-token"
 
@@ -195,18 +196,3 @@ async def test_live_journal_histogram_tag_summary_recent_pages() -> None:
         with suppress(asyncio.CancelledError):
             await server_task
 
-
-
-def _payload(result):  # type: ignore[no-untyped-def]
-    """The tool's JSON payload (text-only results since the gateway fix)."""
-    import json as _json
-
-    if result.structured_content is not None:
-        return result.structured_content
-    for block in result.content:
-        if getattr(block, "type", None) == "text":
-            try:
-                return _json.loads(block.text)
-            except ValueError:
-                return None
-    return None

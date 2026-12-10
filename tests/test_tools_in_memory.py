@@ -96,6 +96,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from mcp_silverbullet.sb_client import SBClient
 from mcp_silverbullet.server import build_mcp
+from tool_results import payload as _payload, strip_paging as _strip_paging
 
 
 TOKEN = "test-secret-do-not-use-in-prod"
@@ -204,9 +205,8 @@ async def test_read_page_returns_ack_envelope_on_200() -> None:
     # header. ``created_ms`` is intentionally absent (not even
     # ``None``) — T24 drops the field, so the wire payload mirrors
     # that. ``name`` is also dropped (caller already knows it).
-    # The SDK surfaces the dict return under ``structured_content``
-    # because the handler's return annotation is
-    # ``dict[str, object]``.
+    # The dict return is the payload: one JSON text block, no
+    # ``structured_content`` copy.
     assert _strip_paging(_payload(result)) == {
         "body": "# hello",
         "etag": '"abc123"',
@@ -790,11 +790,10 @@ async def test_page_exists_returns_true_on_200() -> None:
         result = await client.call_tool("page_exists", {"name": "index.md"})
 
     assert result.is_error is False
-    # ``page_exists`` returns a Python ``bool``; the SDK wraps
-    # single-value returns in ``{"result": ...}`` for
-    # ``structured_content`` (the same shape as ``list_pages``'s
-    # list return). The agent reads ``structured_content["result"]``
-    # to get the boolean.
+    # ``page_exists`` returns a Python ``bool``; the bridge wraps
+    # non-dict returns in ``{"result": ...}`` (the same shape
+    # ``list_tasks``'s list return gets). The agent reads
+    # ``result`` to get the boolean.
     assert _strip_paging(_payload(result)) == {"result": True}
 
 
@@ -954,10 +953,8 @@ async def test_write_page_returns_ack_envelope_on_200() -> None:
     assert result.is_error is False
     # ``size_bytes`` is the UTF-8 byte count of the just-written body
     # (``# new body`` = 10 bytes), surfaced from the request body.
-    # The SDK surfaces the dict return directly under
-    # ``structured_content`` (not wrapped in ``{"result": …}`` the
-    # way single-value returns are — a dict return IS the
-    # structured payload).
+    # The dict return is the payload (not wrapped in
+    # ``{"result": …}`` the way single-value returns are).
     assert _strip_paging(_payload(result)) == {
         "name": "index.md",
         "etag": '"abc123"',
@@ -5308,10 +5305,9 @@ async def test_list_tasks_returns_empty_when_page_has_no_bullets() -> None:
         result = await client.call_tool(
             "list_tasks", {"page": "Areas/Kanban"}
         )
-    # T29 wire shape is a bare ``list[...]``, but the SDK wraps
-    # ``list[X]`` returns in ``{"result": [...]}`` for
-    # ``structured_content`` (the same shape ``recent_pages`` and
-    # ``pages_touching_topic`` use).
+    # T29 wire shape is a bare ``list[...]``, but the bridge wraps
+    # ``list[X]`` returns in ``{"result": [...]}`` (the same shape
+    # ``recent_pages`` and ``pages_touching_topic`` use).
     assert result.is_error is False
     assert _strip_paging(_payload(result)) == {"result": []}
 
@@ -9888,31 +9884,6 @@ async def test_t43_successful_write_after_5xx_carries_no_cf_hint() -> None:
         )
         assert result.is_error is False
         assert "[cf_hint" not in _text(result)
-
-
-
-def _payload(result):  # type: ignore[no-untyped-def]
-    """The tool's JSON payload (text-only results since the gateway fix)."""
-    import json as _json
-
-    if result.structured_content is not None:
-        return result.structured_content
-    for block in result.content:
-        if getattr(block, "type", None) == "text":
-            try:
-                return _json.loads(block.text)
-            except ValueError:
-                return None
-    return None
-
-
-_PAGING_KEYS = ("offset", "total_chars", "complete", "next_offset", "total")
-
-
-def _strip_paging(payload):  # type: ignore[no-untyped-def]
-    if not isinstance(payload, dict):
-        return payload
-    return {k: v for k, v in payload.items() if k not in _PAGING_KEYS}
 
 
 @pytest.mark.asyncio

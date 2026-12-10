@@ -54,6 +54,7 @@ from mcp.server.mcpserver.server import MCPServer
 from mcp_silverbullet.sb_client import SBClient
 from mcp_silverbullet.server import build_mcp
 from mcp_silverbullet.verifier import StaticTokenVerifier
+from tool_results import payload as _payload, strip_paging as _strip_paging
 
 
 TOKEN = "test-secret-do-not-use-in-prod"
@@ -316,9 +317,9 @@ async def test_full_initialize_then_read_page_roundtrip_over_http() -> None:
                     assert call_result.is_error is False
                     # T24: ``read_page`` returns the ack envelope,
                     # not a raw string. The body lives under
-                    # ``structured_content["body"]``; ``content[0].text``
-                    # is a JSON-serialized copy of the same envelope.
-                    assert {k: v for k, v in _payload(call_result).items() if k not in ("offset", "total_chars", "complete", "next_offset")} == {
+                    # ``body`` in the JSON text block; the paging
+                    # fields ride along and are stripped here.
+                    assert _strip_paging(_payload(call_result)) == {
                         "body": "# hello over the wire",
                         "etag": None,
                         "size_bytes": None,
@@ -493,18 +494,3 @@ async def test_jwt_mode_accepts_valid_jwt_and_rejects_expired(
             www_auth = response.headers.get("WWW-Authenticate", "")
             assert 'error="invalid_token"' in www_auth
 
-
-
-def _payload(result):  # type: ignore[no-untyped-def]
-    """The tool's JSON payload (text-only results since the gateway fix)."""
-    import json as _json
-
-    if result.structured_content is not None:
-        return result.structured_content
-    for block in result.content:
-        if getattr(block, "type", None) == "text":
-            try:
-                return _json.loads(block.text)
-            except ValueError:
-                return None
-    return None
