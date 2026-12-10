@@ -4179,16 +4179,16 @@ async def test_list_pages_hydration_survives_per_page_404() -> None:
     assert _strip_paging(_payload(result)) == {
         "result": [
             {
-                "name": "index.md",
-                "etag": '"index.md-etag"',
-                "size_bytes": 1,
+                "name": "deleted.md",
+                "etag": None,
+                "size_bytes": 2,
                 "last_modified_ms": None,
                 "created_ms": None,
             },
             {
-                "name": "deleted.md",
-                "etag": None,
-                "size_bytes": 2,
+                "name": "index.md",
+                "etag": '"index.md-etag"',
+                "size_bytes": 1,
                 "last_modified_ms": None,
                 "created_ms": None,
             },
@@ -4234,9 +4234,9 @@ async def test_list_pages_hydration_survives_per_page_5xx() -> None:
 
     assert result.is_error is False
     rows = _payload(result)["result"]
-    assert rows[0]["etag"] == '"index-etag"'
-    assert rows[1]["etag"] is None
-    assert rows[1]["name"] == "flaky.md"
+    assert [row["name"] for row in rows] == ["flaky.md", "index.md"]
+    assert rows[0]["etag"] is None
+    assert rows[1]["etag"] == '"index-etag"'
 
 
 @pytest.mark.asyncio
@@ -10072,3 +10072,76 @@ async def test_read_page_chunk_always_advances() -> None:
         )
         assert second["body"] == "\n"
         assert second["next_offset"] == 2
+
+
+@pytest.mark.asyncio
+async def test_read_page_rejects_bad_paging_before_sb_round_trip() -> None:
+    """An out-of-range ``offset`` / ``max_bytes`` costs no SB request."""
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        return httpx.Response(200, text="body", headers={"ETag": '"v1"'})
+
+    server = _build(handler)
+    async with Client(server, raise_exceptions=True) as client:
+        for args in ({"offset": -1}, {"max_bytes": 0}):
+            result = await client.call_tool("read_page", {"name": "x", **args})
+            assert result.is_error is True
+            assert _text(result) == (
+                "Error executing tool read_page: "
+                + ("offset must be >= 0" if "offset" in args else "max_bytes must be >= 1")
+            )
+
+    assert seen == []
+
+
+@pytest.mark.asyncio
+async def test_list_pages_rejects_bad_paging_before_sb_round_trip() -> None:
+    """An out-of-range ``offset`` / ``limit`` costs no SB request."""
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        return httpx.Response(200, json=[])
+
+    server = _build(handler)
+    async with Client(server, raise_exceptions=True) as client:
+        for args in ({"offset": -1}, {"limit": 0}):
+            result = await client.call_tool("list_pages", args)
+            assert result.is_error is True
+            assert _text(result) == (
+                "Error executing tool list_pages: "
+                + ("offset must be >= 0" if "offset" in args else "limit must be >= 1")
+            )
+
+    assert seen == []
+
+
+@pytest.mark.asyncio
+async def test_list_pages_sorts_rows_by_name() -> None:
+    """Rows come back sorted, whatever order SB listed them in.
+
+    SB lists files in directory-walk order. Paging over that order
+    skips or repeats rows once the space changes between calls.
+    """
+    rows = [
+        {"name": "zeta.md", "size": 1},
+        {"name": "alpha.md", "size": 1},
+        {"name": "Mid/beta.md", "size": 1},
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=rows)
+
+    server = _build(handler)
+    async with Client(server, raise_exceptions=True) as client:
+        first = _payload(await client.call_tool("list_pages", {"limit": 2}))
+        second = _payload(
+            await client.call_tool("list_pages", {"offset": 2, "limit": 2})
+        )
+
+    assert [row["name"] for row in first["result"]] == ["Mid/beta.md", "alpha.md"]
+    assert first["next_offset"] == 2
+    assert [row["name"] for row in second["result"]] == ["zeta.md"]
+    assert second["next_offset"] is None

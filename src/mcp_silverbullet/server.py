@@ -1820,6 +1820,7 @@ def register_tools(
         # it expected. The ``name_resolution`` payload surfaces
         # back to the agent so it can learn the convention for its
         # next call.
+        _check_paging(offset, max_bytes=max_bytes)
         resolved_name = _normalize_page_name(name)
         async with _translate_sb_errors(resolved_name):
             page = await sb_client.read_page(resolved_name)
@@ -3018,7 +3019,18 @@ def register_tools(
             "or timing out leaves that row's `etag=None` rather "
             "than failing the whole list call — an agent that "
             "needs the etag for a specific page can always "
-            "`read_page` it directly. Note: this filter only ever "
+            "`read_page` it directly. Results are paged: the "
+            "return is `{result, total, offset, next_offset}` "
+            "where `result` holds at most `limit` rows (default "
+            "50) starting at `offset`, `total` counts every row "
+            "the filters matched, and `next_offset` is null on the "
+            "last page — call again with `offset=next_offset` "
+            "until it is null. Rows are sorted by name, so pages "
+            "do not shift when the space changes between calls. "
+            "Rows are SB's file list, so a row that is not `.md` "
+            "is listed but cannot be read: every name resolves to "
+            "its `.md` sibling. "
+            "Note: this filter only ever "
             "matches against page *names*; body-content search "
             "lives behind the journal gate (`MCP_SILVERBULLET_JOURNAL_TOOLS=1` "
             "+ `MCP_SILVERBULLET_SPACE_PATH`; see the README's "
@@ -3031,6 +3043,7 @@ def register_tools(
         offset: int = 0,
         limit: int = _LIST_PAGE_LIMIT,
     ) -> dict[str, object]:
+        _check_paging(offset, limit=limit)
         async with _translate_sb_errors(""):
             metas = await sb_client.list_pages()
         # Apply the prefix filter *before* hydration: visiting a
@@ -3061,10 +3074,11 @@ def register_tools(
             metas = [m for m in metas if m.name.startswith(prefix)]
         if contains:
             metas = [m for m in metas if contains in m.name]
-        if offset < 0:
-            raise ToolError("offset must be >= 0")
-        if limit < 1:
-            raise ToolError("limit must be >= 1")
+        # SB returns the listing in directory-walk order (Rust:
+        # ``WalkDir``; Go 2.4: a concurrent ``fastwalk``), which is
+        # not defined and moves when files are added or removed.
+        # Paging over it would skip or repeat rows between calls.
+        metas.sort(key=lambda m: m.name)
         total = len(metas)
         metas = metas[offset : offset + limit]
         if hydrate_etags:
