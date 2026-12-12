@@ -123,6 +123,11 @@ _RESOLVED_PATH_HEADER = "X-Resolved-Path"
 
 _MD_SUFFIX = ".md"
 
+# SilverBullet 3's content revision, the value its preconditions compare
+# against. See `_etag_from_response`.
+_REVISION_HEADER = "X-Silverbullet-Revision"
+_TYPED_ETAG_PREFIX = '"sha256-typed:'
+
 # Sent on every page request; see `_RESOLVE_PAGE_NAMES_HEADER`.
 _RESOLVE_HEADERS = {_RESOLVE_PAGE_NAMES_HEADER: "1"}
 
@@ -827,8 +832,20 @@ def _etag_from_response(response: httpx.Response) -> str | None:
     pick up the new canonical form. Real ETag headers (from SB
     builds that emit them) are unaffected.
     """
+    # SilverBullet 3 answers a read with two validators. ``ETag`` names the
+    # representation it served: ``"sha256:<hash>"`` for a sync read
+    # (``Accept: application/octet-stream``) and ``"sha256-typed:<hash>"`` for
+    # a browser load. ``X-Silverbullet-Revision`` names the content revision.
+    # Preconditions are evaluated against the content revision alone, so that
+    # header is the value to thread into ``If-Match``; the typed ETag is
+    # normalised to the same form as a fallback.
+    revision = response.headers.get(_REVISION_HEADER)
+    if revision:
+        return revision
     raw = response.headers.get("ETag")
     if raw:
+        if raw.startswith(_TYPED_ETAG_PREFIX):
+            return '"sha256:' + raw[len(_TYPED_ETAG_PREFIX) :]
         return raw
     last_modified_ms = _parse_int_header(
         response.headers.get("X-Last-Modified")

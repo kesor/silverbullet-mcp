@@ -1705,3 +1705,49 @@ async def test_5xx_response_cf_hint_threads_to_every_write_tool() -> None:
             assert ei.value.cf_hint["error_code"] == 502, (
                 f"{name} populated wrong cf_hint: {ei.value.cf_hint}"
             )
+
+# --- SilverBullet 3 validators -------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_read_page_uses_the_content_revision_header() -> None:
+    """The revision header wins over the representation ETag.
+
+    SilverBullet 3 serves a browser read with ``ETag:
+    "sha256-typed:<hash>"`` and every read with
+    ``X-Silverbullet-Revision: "sha256:<hash>"``. Its ``If-Match`` check
+    parses the revision form only, so that is the value the bridge must
+    hand back for the next write.
+    """
+    hash_hex = "a" * 64
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            text="body",
+            headers={
+                "ETag": f'"sha256-typed:{hash_hex}"',
+                "X-Silverbullet-Revision": f'"sha256:{hash_hex}"',
+            },
+        )
+
+    async with _client(handler) as sb:
+        page = await sb.read_page("index.md")
+
+    assert page.etag == f'"sha256:{hash_hex}"'
+
+
+@pytest.mark.asyncio
+async def test_read_page_normalises_a_typed_etag_without_the_revision_header() -> None:
+    """A typed ETag alone is rewritten to the form ``If-Match`` parses."""
+    hash_hex = "b" * 64
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, text="body", headers={"ETag": f'"sha256-typed:{hash_hex}"'}
+        )
+
+    async with _client(handler) as sb:
+        page = await sb.read_page("index.md")
+
+    assert page.etag == f'"sha256:{hash_hex}"'
