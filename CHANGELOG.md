@@ -14,7 +14,20 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   markdown links in every page (`rewrite_links`, `dry_run`). Moves copy
   raw bytes.
 - `server_info` (version from `/.ping`) and `eval_lua`
-  (`/.runtime/lua`, `/.runtime/lua_script`).
+  (`/.runtime/lua`, `/.runtime/lua_script`; needs a server running
+  Chrome, otherwise it answers 503).
+
+### Changed
+
+- `move_page` and `move_attachment` take `rewrite_links` (off by default,
+  since a scan reads the whole space) and `dry_run`. A move now copies raw
+  bytes and keeps the file's Content-Type, so binary pages and attachments
+  survive a rename.
+- `move_page` no longer takes `max_retries`. A concurrent edit between the
+  read and the delete is refused by the delete's precondition instead of
+  being retried.
+- `read_attachment` reads with an HTTP range instead of downloading the
+  whole file for every chunk.
 
 ## [Unreleased] — cut prose and bloat
 
