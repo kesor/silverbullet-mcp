@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import httpx2 as httpx
@@ -109,11 +109,38 @@ class SBClient:
         _raise_for_status(response)
         return True
 
-    async def read_file(self, path: str) -> tuple[bytes, PageMeta, str | None]:
-        response = await self._client.get(f"/.fs/{path}")
+    async def read_file(
+        self, path: str, *, start: int | None = None, end: int | None = None
+    ) -> tuple[bytes, PageMeta, str | None]:
+        """Read a file, or the bytes ``start``..``end`` of it.
+
+        ``end`` is inclusive, like an HTTP range. SilverBullet answers a range
+        with 206 and the slice; a server that ignores the header answers 200
+        with everything, and the caller slices.
+        """
+        headers = {}
+        if start is not None and end is not None:
+            headers["Range"] = f"bytes={start}-{end}"
+        response = await self._client.get(f"/.fs/{path}", headers=headers)
+        if response.status_code == 416:
+            # The range starts past the end of the file: nothing left to read,
+            # which is what a caller walking offsets wants to hear. The plain
+            # GET is what tells it how long the file is.
+            response = await self._client.get(f"/.fs/{path}")
+            meta = _meta_from_response(response, path)
+            if meta.size_bytes is None:
+                meta = replace(meta, size_bytes=len(response.content))
+            return b"", meta, response.headers.get("Content-Type")
         _raise_for_status(response)
         meta = _meta_from_response(response, path)
-        return response.content, meta, response.headers.get("Content-Type")
+        content = response.content
+        if start is not None and end is not None and response.status_code == 200:
+            # The server sent the whole file, so its length is the size even
+            # when the X-Content-Length header is missing.
+            if meta.size_bytes is None:
+                meta = replace(meta, size_bytes=len(content))
+            content = content[start : end + 1]
+        return content, meta, response.headers.get("Content-Type")
 
     async def write_page(
         self,

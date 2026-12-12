@@ -80,6 +80,9 @@ async def _call(fake: FakeSB, tool: str, args: dict) -> tuple[bool, object]:
         ("[t](Old) ![i](/Old) [a](<Old>) [h](Old#x)", "[t](New) ![i](/New) [a](<New>) [h](New#x)"),
         ("[[Old Page]] [x](Old%20Page)", "[[New Page]] [x](New%20Page)"),
         ("[[Older]] [[Old/sub]] [[NotOld]] [x](Older) Old", "[[Older]] [[Old/sub]] [[NotOld]] [x](Older) Old"),
+        ("[[Old.md]] [[Old.md|a]] [x](Old.md)", "[[New]] [[New|a]] [x](New)"),
+        ("```\n[[Old]]\n```\n[x](Old)", "```\n[[Old]]\n```\n[x](New)"),
+        ("use `[[Old]]` here, see [[Old]]", "use `[[Old]]` here, see [[New]]"),
     ],
 )
 def test_rewrite_links(body: str, expected: str) -> None:
@@ -124,7 +127,11 @@ async def test_move_attachment_is_byte_exact_and_rewrites_links() -> None:
         "Other.md": b"no links\n",
     })
     fake.types["Quick/Images/x.png"] = "image/png"
-    error, out = await _call(fake, "move_attachment", {"path": "Quick/Images/x.png", "new_path": "Images/x.png"})
+    error, out = await _call(
+        fake,
+        "move_attachment",
+        {"path": "Quick/Images/x.png", "new_path": "Images/x.png", "rewrite_links": True},
+    )
     assert not error
     assert "Quick/Images/x.png" not in fake.files
     assert fake.files["Images/x.png"] == PNG and fake.types["Images/x.png"] == "image/png"
@@ -139,7 +146,9 @@ async def test_move_page_rewrites_backlinks_including_its_own_body() -> None:
         "A.md": "[[Old|alias]] ünïcode\n".encode(),
         "B.md": b"[[Older]]\n",
     })
-    error, out = await _call(fake, "move_page", {"name": "Old", "new_name": "New"})
+    error, out = await _call(
+        fake, "move_page", {"name": "Old", "new_name": "New", "rewrite_links": True}
+    )
     assert not error
     assert out["backlinks"] == {"rewritten": ["A.md", "New.md"], "failed": []}
     assert fake.files["A.md"] == "[[New|alias]] ünïcode\n".encode()
@@ -159,7 +168,7 @@ async def test_move_dry_run_reports_and_writes_nothing() -> None:
 @pytest.mark.asyncio
 async def test_move_without_rewrite_leaves_links() -> None:
     fake = FakeSB({"Old.md": b"x", "A.md": b"[[Old]]"})
-    error, out = await _call(fake, "move_page", {"name": "Old", "new_name": "New", "rewrite_links": False})
+    error, out = await _call(fake, "move_page", {"name": "Old", "new_name": "New"})
     assert not error and "backlinks" not in out
     assert fake.files["A.md"] == b"[[Old]]"
 
@@ -192,3 +201,82 @@ async def test_eval_lua_errors_name_the_cause() -> None:
     async with Client(build_mcp(sb, token="t", resource_url="http://b/mcp"), raise_exceptions=True) as client:
         result = await client.call_tool("eval_lua", {"code": "1"})
     assert result.is_error and "Runtime API is not enabled" in result.content[0].text
+
+
+@pytest.mark.asyncio
+async def test_move_deletes_the_source_with_the_etag_it_read() -> None:
+    """A concurrent edit between the copy and the delete is refused.
+
+    The move copies bytes and then deletes the source. Conditioning that
+    delete on the etag the copy came from turns a racing edit into a 412
+    instead of discarding it.
+    """
+    seen: list[str | None] = []
+    read_etag = '"sha256:body"'
+
+    class Recorder(FakeSB):
+        def __call__(self, request: httpx.Request) -> httpx.Response:
+            if request.method == "DELETE":
+                seen.append(request.headers.get("If-Match"))
+            return super().__call__(request)
+
+    fake = Recorder({"Old.md": b"body"})
+    read_etag = fake.etag("Old.md")
+    error, _ = await _call(fake, "move_page", {"name": "Old", "new_name": "New"})
+    assert not error
+    assert seen == [read_etag]
+
+
+@pytest.mark.asyncio
+async def test_move_page_same_name_dry_run_reports_instead_of_writing() -> None:
+    fake = FakeSB({"Old.md": b"x"})
+    error, out = await _call(
+        fake, "move_page", {"name": "Old", "new_name": "Old", "dry_run": True}
+    )
+    assert not error
+    assert out["dry_run"] is True and out["backlinks"] == []
+    assert fake.files == {"Old.md": b"x"}
+
+
+@pytest.mark.asyncio
+async def test_read_attachment_asks_for_a_range() -> None:
+    """One chunk costs one range request, not the whole file."""
+    ranges: list[str | None] = []
+
+    class Recorder(FakeSB):
+        def __call__(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/.fs/Img/a.png":
+                ranges.append(request.headers.get("Range"))
+            return super().__call__(request)
+
+    fake = Recorder({"Img/a.png": PNG})
+    _, out = await _call(
+        fake, "read_attachment", {"path": "Img/a.png", "offset": 100, "max_bytes": 50}
+    )
+    assert ranges == ["bytes=100-149"]
+    assert base64.b64decode(out["base64"]) == PNG[100:150]
+
+
+@pytest.mark.asyncio
+async def test_missing_attachment_says_file_not_page() -> None:
+    is_error, text = await _call(FakeSB({}), "read_attachment", {"path": "gone.png"})
+    assert is_error and "file not found: gone.png" in text
+
+
+@pytest.mark.asyncio
+async def test_read_attachment_past_the_end_is_empty() -> None:
+    """A server answering 416 means the caller has read everything."""
+
+    class End(FakeSB):
+        def __call__(self, request: httpx.Request) -> httpx.Response:
+            if request.headers.get("Range") and request.url.path.endswith("a.png"):
+                return httpx.Response(416)
+            return super().__call__(request)
+
+    fake = End({"Img/a.png": PNG})
+    error, out = await _call(
+        fake, "read_attachment", {"path": "Img/a.png", "offset": 10_000, "max_bytes": 50}
+    )
+    assert not error
+    assert out["base64"] == "" and out["next_offset"] is None
+    assert out["size_bytes"] == len(PNG)

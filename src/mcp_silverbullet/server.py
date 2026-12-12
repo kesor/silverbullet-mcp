@@ -110,11 +110,13 @@ async def _auto_retry_on_concurrent_edit(
 
 
 @contextlib.asynccontextmanager
-async def _translate_sb_errors(name: str) -> AsyncIterator[None]:
+async def _translate_sb_errors(
+    name: str, *, noun: str = "page"
+) -> AsyncIterator[None]:
     try:
         yield
     except PageNotFound as exc:
-        raise ToolError(f"page not found: {name}") from exc
+        raise ToolError(f"{noun} not found: {name}") from exc
     except PreconditionFailed as exc:
         msg = "precondition failed; check if_match/if_none_match"
         if name:
@@ -252,21 +254,46 @@ def _link_target(path: str) -> str:
     return path.removesuffix(".md")
 
 
+# Fenced blocks and inline code spans hold text, not links: rewriting inside
+# them edits the example instead of the reference.
+_CODE_SPAN = re.compile(r"```.*?(?:```|\Z)|`[^`\n]*`", re.S)
+_WIKILINK = re.compile(r"(\[\[)(/?)([^\]|#@]+?)(?:\.md)?(?=[\]|#@])")
+_MDLINK = re.compile(r"(\]\(<?)(/?)([^)#>\s]+?)(?:\.md)?(?=[)#>\s])")
+
+
 def _rewrite_links(body: str, old: str, new: str) -> str:
+    """Point every link to ``old`` at ``new``, outside code.
+
+    A page may be linked as ``Old`` or ``Old.md`` and as ``Old`` or
+    ``Old%20Page``; all four spellings name the same page, so all four are
+    rewritten. Text inside fenced blocks and inline code spans is left as
+    written.
+    """
     encoded = old.replace(" ", "%20")
-    pattern = re.compile(
-        r"(\[\[/?)" + re.escape(old) + r"(?=[\]|#@])"
-        r"|(\]\(<?/?)(" + re.escape(old) + "|" + re.escape(encoded) + r")(?=[)#>\s])"
-    )
 
-    def sub(match: re.Match[str]) -> str:
-        if match.group(1) is not None:
-            return match.group(1) + new
-        if match.group(3) != old:
-            return match.group(2) + new.replace(" ", "%20")
-        return match.group(2) + new
+    def target(name: str) -> str | None:
+        if name == old:
+            return new
+        if name == encoded:
+            return new.replace(" ", "%20")
+        return None
 
-    return pattern.sub(sub, body)
+    def rewrite(text: str) -> str:
+        def sub(match: re.Match[str]) -> str:
+            replacement = target(match.group(3))
+            if replacement is None:
+                return match.group(0)
+            return match.group(1) + match.group(2) + replacement
+
+        return _MDLINK.sub(sub, _WIKILINK.sub(sub, text))
+
+    out, last = [], 0
+    for span in _CODE_SPAN.finditer(body):
+        out.append(rewrite(body[last : span.start()]))
+        out.append(span.group(0))
+        last = span.end()
+    out.append(rewrite(body[last:]))
+    return "".join(out)
 
 
 def _name_resolution_payload(
@@ -862,7 +889,7 @@ def register_tools(
                 await sb_client.read_page_meta(src)
             return {"dry_run": True, "backlinks": await scan_backlinks(old, new)}
         async with _translate_sb_errors(src):
-            data, _, content_type = await sb_client.read_file(src)
+            data, read_meta, content_type = await sb_client.read_file(src)
             if src.endswith(".md"):
                 _check_body_size(data.decode("utf-8", "replace"))
             try:
@@ -874,8 +901,13 @@ def register_tools(
                     f"destination page already exists: {dst}; refusing to overwrite"
                 ) from exc
         failed = f"moved body to {dst} but failed to delete {src}"
+        # The delete is conditioned on the etag we copied from, so an edit
+        # that lands between the read and the delete is refused instead of
+        # being copied and then discarded with the source. A caller's own
+        # if_match still wins.
+        delete_if_match = if_match if if_match is not None else read_meta.etag
         try:
-            await sb_client.delete_page(src, if_match=if_match)
+            await sb_client.delete_page(src, if_match=delete_if_match)
         except PreconditionFailed as exc:
             raise ToolError(
                 f"{failed}: precondition failed; check if_match/if_none_match; both now exist"
@@ -931,19 +963,18 @@ def register_tools(
             "If-None-Match: * so it never overwrites; then the source is "
             "deleted, guarded by if_match; if that fails the error says "
             "both pages now exist. Same name is a no-op read that never "
-            "raises 412. rewrite_links (default true) then fixes [[name]],"
-            " [[name|x]], [[name#x]], ![[name]] and ](name) in all pages, "
-            "adding backlinks {rewritten, failed}. dry_run=true writes "
-            "nothing and returns {dry_run, backlinks}. Returns the "
-            "destination's "
-            "{name, etag, size_bytes, last_modified_ms, created_ms}."
+            "raises 412. rewrite_links=true points every page's [[name]],"
+            " [[name|x]], [[name#x]], ![[name]] and ](name) links at the"
+            " new name (backlinks {rewritten, failed}); off by default, it"
+            " reads the whole space. dry_run=true returns {dry_run,"
+            " backlinks} and writes nothing."
         ),
     )
     async def move_page(
         name: str,
         new_name: str,
         if_match: str | None = None,
-        rewrite_links: bool = True,
+        rewrite_links: bool = False,
         dry_run: bool = False,
     ) -> dict[str, object]:
         _validate_nonempty_name(name)
@@ -953,7 +984,11 @@ def register_tools(
         if resolved_name == resolved_new_name:
             async with _translate_sb_errors(resolved_name):
                 page = await sb_client.read_page(resolved_name)
-            payload = _write_meta_to_payload(page)
+            payload = (
+                {"dry_run": True, "backlinks": []}
+                if dry_run
+                else _write_meta_to_payload(page)
+            )
         else:
             payload = await move_file(
                 resolved_name, resolved_new_name, if_match, rewrite_links, dry_run
@@ -976,18 +1011,25 @@ def register_tools(
     ) -> dict[str, object]:
         _check_paging(offset, max_bytes=max_bytes)
         path = _attachment_path(path)
-        async with _translate_sb_errors(path):
-            data, meta, content_type = await sb_client.read_file(path)
-        end = min(offset + max_bytes, len(data))
+        limit = offset + max_bytes
+        async with _translate_sb_errors(path, noun="file"):
+            chunk, meta, content_type = await sb_client.read_file(
+                path, start=offset, end=limit - 1
+            )
+        # 206 gives the slice; a server that ignored the range is sliced here.
+        if len(chunk) > max_bytes:
+            chunk = chunk[:max_bytes]
+        size = meta.size_bytes if meta.size_bytes is not None else offset + len(chunk)
+        end = min(limit, size)
         return {
             "name": path,
             "mime": content_type or _mime(path),
-            "size_bytes": len(data),
+            "size_bytes": size,
             "etag": meta.etag,
             "last_modified_ms": meta.last_modified_ms,
-            "base64": base64.b64encode(data[offset:end]).decode("ascii"),
-            "offset": min(offset, len(data)),
-            "next_offset": end if end < len(data) else None,
+            "base64": base64.b64encode(chunk).decode("ascii"),
+            "offset": min(offset, size),
+            "next_offset": end if end < size else None,
         }
 
     @mcp.tool(
@@ -1024,15 +1066,16 @@ def register_tools(
     @mcp.tool(
         title="Move attachment",
         description=(
-            "move_page for a non-page file at its exact path: byte-exact,"
-            " same if_match, rewrite_links and dry_run."
+            "move_page for a non-page file: byte-exact, same if_match;"
+            " rewrite_links=true fixes links in every page, dry_run reports"
+            " without writing."
         ),
     )
     async def move_attachment(
         path: str,
         new_path: str,
         if_match: str | None = None,
-        rewrite_links: bool = True,
+        rewrite_links: bool = False,
         dry_run: bool = False,
     ) -> dict[str, object]:
         path, new_path = _attachment_path(path), _attachment_path(new_path)
