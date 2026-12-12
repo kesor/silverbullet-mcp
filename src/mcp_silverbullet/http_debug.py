@@ -1,27 +1,4 @@
-"""Inbound HTTP debug helpers for uvicorn's opaque parser warnings.
-
-Uvicorn logs ``WARNING: Invalid HTTP request received.`` when httptools
-cannot parse the first bytes of a connection. On the version we ship
-(mcp==2.1.1's uvicorn) that warning carries **no** client address, no
-parser error, and no payload preview — even at ``log_level=debug``.
-The httptools exception is swallowed. ``UVICORN_LOG_LEVEL=debug``
-therefore cannot diagnose the warning; the operator needs a hook
-below uvicorn.
-
-This module:
-
-- classifies the first bytes (HTTP/1 request-line, HTTP/2 preface,
-  TLS ClientHello, empty, other) so a Cloudflare-tunnel HTTP/2 or
-  HTTPS-to-HTTP-port mistake is obvious from one log line;
-- wraps uvicorn's ``HttpToolsProtocol.data_received`` so the
-  classification + client + hex/ascii preview land at WARNING
-  *before* uvicorn's unhelpful line;
-- provides a Starlette middleware that dumps sanitized request
-  metadata for connections that *did* parse as HTTP.
-
-Bearer / Cookie / CF-Access JWT headers are redacted. Enabled only
-when ``MCP_SILVERBULLET_LOG_LEVEL=debug``.
-"""
+"""DEBUG-level inbound HTTP logging with secrets redacted."""
 
 from __future__ import annotations
 
@@ -33,14 +10,9 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 _LOG = logging.getLogger("mcp_silverbullet.http")
 
-# HTTP/2 connection preface (RFC 9113 §3.4). cloudflared / CF
-# orange-cloud HTTP/2 to origin is the #1 cause of uvicorn's
-# "Invalid HTTP request received" on an HTTP/1.1-only bind.
+# HTTP/2 or TLS bytes on this HTTP/1.1 port mean the tunnel origin protocol is wrong.
 _HTTP2_PREFACE = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
 
-# TLS record type 0x16 (handshake) + version 0x03 0x0x (SSL3/TLS).
-# Seeing this on the MCP port means something is speaking HTTPS at
-# an HTTP listener (wrong origin protocol in cloudflared).
 _TLS_HANDSHAKE = 0x16
 
 _HTTP_METHODS = (
@@ -70,7 +42,6 @@ _PREVIEW_BYTES = 200
 
 
 def classify_inbound(data: bytes) -> str:
-    """Return a short label for the first bytes of a TCP payload."""
     if not data:
         return "empty"
     if data.startswith(_HTTP2_PREFACE) or data.startswith(b"PRI * HTTP/2.0"):
@@ -85,40 +56,15 @@ def classify_inbound(data: bytes) -> str:
 
 
 def preview_bytes(data: bytes, limit: int = _PREVIEW_BYTES) -> str:
-    """ASCII-safe repr of the first ``limit`` bytes with secrets stripped.
-
-    Bearer tokens, cookies, and CF-Access JWTs are replaced
-    with ``Header-Name: <truncated>`` (8-char prefix + 4-char
-    suffix when the value is long enough). The header *name* is
-    kept so the operator can see what kind of token it was
-    (``Bearer eyJ…XXXX`` vs a 200-char opaque blob); the
-    *value* is truncated so the systemd journal doesn't carry
-    the live secret. The line keeps its original byte count
-    so length comparisons against ``len(data)`` still work
-    in the caller.
-    """
     return repr(_scrub_secrets(data)[:limit]) + (
         "…" if len(data) > limit else ""
     )
 
 
 def _scrub_secrets(data: bytes) -> bytes:
-    """Replace secret header values with a prefix/suffix trace.
-
-    Walks the bytes looking for ``\\r\\n``-terminated lines whose
-    name is in :data:`_REDACT_HEADERS`, then replaces the
-    header value with ``<8 chars>...<4 chars>`` when it's long
-    enough, or ``<redacted>`` when short. Header names and the
-    surrounding framing (``\\r\\n``) are preserved so the
-    preview remains a recognizable HTTP request line.
-    """
-    # Split into lines on CRLF (HTTP/1.1 framing). Tolerant of
-    # any trailing junk after the first malformed line — the
-    # preview is best-effort, not a parser.
     out = bytearray()
     i = 0
     while i < len(data):
-        # Find the end of this line.
         j = data.find(b"\r\n", i)
         if j == -1:
             out.extend(data[i:])
@@ -131,9 +77,6 @@ def _scrub_secrets(data: bytes) -> bytes:
 
 
 def _scrub_line(line: bytes) -> bytes:
-    # Header line: ``Name: value``. We split on the first
-    # colon only — values may contain colons (timestamps,
-    # JWT claims). Case-insensitive on the name.
     if b":" not in line:
         return line
     name, _, value = line.partition(b":")
@@ -142,11 +85,6 @@ def _scrub_line(line: bytes) -> bytes:
     ):
         return line
     padded = value.lstrip(b" ")
-    # ``Bearer <token>``: only the token is the secret; the
-    # scheme stays so the operator can tell the credential
-    # type apart from raw cookies. Other redacted headers
-    # (``CF-Access-Jwt-Assertion``, ``Cookie``, …) carry the
-    # full value as the secret.
     if padded.startswith(b"Bearer "):
         token = padded[len(b"Bearer "):]
         scheme = b"Bearer "
@@ -157,20 +95,13 @@ def _scrub_line(line: bytes) -> bytes:
     if len(token_str) <= 24:
         scrubbed = b"<redacted>"
     else:
-        # ``…`` is U+2026; latin-1 doesn't cover it, so the
-        # bytes use utf-8. ``_scrub_secrets`` splits on
-        # ``\r\n`` which is pure ASCII, so the multi-byte
-        # ``\xe2\x80\xa6`` never crosses a line boundary in
-        # practice (HTTP request lines are short).
         scrubbed = (token_str[:8] + "…" + token_str[-4:]).encode("utf-8")
-    # Preserve original whitespace around the colon (``Name: value``).
     head = name + b":"
     leading = b" " if value.startswith(b" ") else b""
     return head + leading + scheme + scrubbed
 
 
 def redact_headers(headers: list[tuple[bytes, bytes]]) -> dict[str, str]:
-    """ASGI header list → dict with secrets replaced by ``<redacted>``."""
     out: dict[str, str] = {}
     for raw_name, raw_value in headers:
         name = raw_name.decode("latin-1", errors="replace").lower()
@@ -189,14 +120,9 @@ def _client_addr(protocol: Any) -> str:  # noqa: ANN401
 
 
 def _wrap_data_received(cls: type, orig: Callable[..., None]) -> None:
-    """Log first-bytes classification, then call uvicorn's handler."""
-
     def data_received(self: Any, data: bytes) -> None:  # noqa: ANN401
         kind = classify_inbound(data)
         client = _client_addr(self)
-        # Always log at DEBUG so a quiet-looking service still
-        # shows *something* on every TCP payload. Non-HTTP/1 is
-        # WARNING so it sits next to uvicorn's opaque line.
         _LOG.debug(
             "inbound %s from %s (%d bytes): %s",
             kind,
@@ -219,15 +145,6 @@ def _wrap_data_received(cls: type, orig: Callable[..., None]) -> None:
 
 
 def install_http_debug_hooks() -> None:
-    """Wrap uvicorn HTTP/1 implementations to log unparseable payloads.
-
-    This uvicorn build defaults to **h11** when httptools isn't
-    installed (the nix/uv env we ship). Wrapping only httptools
-    is a no-op in that case — the operator still sees uvicorn's
-    empty ``Invalid HTTP request received`` line. Hook both.
-
-    Safe to call more than once (idempotent).
-    """
     hooked: list[str] = []
     try:
         from uvicorn.protocols.http.httptools_impl import HttpToolsProtocol
@@ -264,7 +181,6 @@ def install_http_debug_hooks() -> None:
 
 
 def _wrap_h11_handle_events(cls: type) -> None:
-    """Surface h11's RemoteProtocolError next to uvicorn's empty warning."""
     import h11
 
     orig = cls.handle_events
@@ -295,8 +211,6 @@ def _wrap_h11_handle_events(cls: type) -> None:
 
 
 class RequestDumpMiddleware:
-    """Log method/path/status/sanitized headers for parsed HTTP requests."""
-
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
 

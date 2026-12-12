@@ -9,14 +9,8 @@ authors = [
   { name = "mcp-silverbullet authors" },
 ]
 dependencies = [
-  # MCP SDK — pinned exactly per the prior map's T1 decision (transport = Streamable HTTP, stateless).
   "mcp==2.1.1",
-  # httpx2 is the rename of httpx under the pydantic org; it is what MCP SDK 2.x depends on.
-  # The prior map's notes mentioned "httpx>=0.27"; that referred to the pre-rename package.
-  # sb_client.py (T3) imports from this.
   "httpx2>=2.5.0",
-  # Starlette + uvicorn are pulled in transitively by mcp==2.1.1, but we list them directly so the
-  # bridge server has an explicit runtime contract.
   "starlette>=0.48.0",
   "uvicorn>=0.31.1",
 ]
@@ -27,11 +21,7 @@ test = [
   "pytest-asyncio>=0.24",
 ]
 
-# Build-system-only deps that the editable devShell needs. uv2nix's
-# `mkEditablePyprojectOverlay` triggers `pip install -e .`, and hatchling's
-# editable install path uses `editables` to wire the source tree. Keeping
-# it in a group (not `[project.optional-dependencies]`) means it never
-# leaks into the runtime venv (`nix build .#default`).
+# The editable devShell (uv2nix) needs editables; kept out of the runtime venv.
 [dependency-groups]
 dev = [
   "editables>=0.5",
@@ -41,8 +31,6 @@ dev = [
 mcp-silverbullet = "mcp_silverbullet.main:run"
 
 [build-system]
-# hatchling's editable-install path uses `editables` at build time; nixpkgs'
-# hatchling doesn't ship it transitively, so we list it explicitly.
 requires = ["hatchling", "editables>=0.5"]
 build-backend = "hatchling.build"
 
