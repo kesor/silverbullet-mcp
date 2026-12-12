@@ -248,13 +248,26 @@ def _contention_hint(name: str) -> bool:
 # should see, not a race the bridge should mask.
 _CONCURRENT_EDIT_PREFIX = "concurrent edit detected"
 
+# Opening words of the standard 412 ``ToolError`` from
+# :func:`_translate_sb_errors`.
+_PRECONDITION_FAILED_PREFIX = "precondition failed"
+
 
 async def _auto_retry_on_concurrent_edit(
     operation: Callable[[], Awaitable[_T]],
     *,
     max_retries: int,
+    retry_precondition: bool = False,
 ) -> _T:
-    """Auto-retry ``operation`` on T31b silent-overwrite 412.
+    """Auto-retry ``operation`` on a concurrent edit.
+
+    ``retry_precondition`` widens the trigger to the standard 412. A
+    read-modify-write tool that was given no ``if_match`` threads the etag of
+    its own read into the PUT, so a 412 there means another writer landed
+    between the read and the write — the same race the verification helper
+    catches on servers that ignore ``If-Match`` — and re-reading is the right
+    answer. A caller-supplied ``if_match`` is never retried: that 412 says the
+    caller's precondition is stale, which only the caller can resolve.
 
     T47: when the post-write verification helper
     (:func:`_verify_concurrency_token`) fires
@@ -338,13 +351,15 @@ async def _auto_retry_on_concurrent_edit(
             return await operation()
         except ToolError as exc:
             text = str(exc)
-            if not text.startswith(_CONCURRENT_EDIT_PREFIX):
-                # Not a post-write-verification race —
-                # surface the error unchanged so the agent
-                # sees ``find not found``, ``page not
-                # found``, ``precondition failed``, body-
-                # size errors, etc. without the bridge
-                # silently retrying them.
+            concurrent = text.startswith(_CONCURRENT_EDIT_PREFIX) or (
+                retry_precondition and text.startswith(_PRECONDITION_FAILED_PREFIX)
+            )
+            if not concurrent:
+                # Not a concurrent edit — surface the error
+                # unchanged so the agent sees ``find not
+                # found``, ``page not found``, body-size
+                # errors, etc. without the bridge silently
+                # retrying them.
                 raise
             last_exc = exc
             # Loop continues; on the next iteration,
@@ -2260,7 +2275,9 @@ def register_tools(
             return payload
 
         return await _auto_retry_on_concurrent_edit(
-            attempt, max_retries=max_retries
+            attempt,
+            max_retries=max_retries,
+            retry_precondition=if_match is None,
         )
 
     @mcp.tool(
@@ -2427,7 +2444,9 @@ def register_tools(
             return payload
 
         return await _auto_retry_on_concurrent_edit(
-            attempt, max_retries=max_retries
+            attempt,
+            max_retries=max_retries,
+            retry_precondition=if_match is None,
         )
 
     @mcp.tool(
@@ -2592,7 +2611,9 @@ def register_tools(
             return payload
 
         return await _auto_retry_on_concurrent_edit(
-            attempt, max_retries=max_retries
+            attempt,
+            max_retries=max_retries,
+            retry_precondition=if_match is None,
         )
 
     @mcp.tool(
@@ -2748,7 +2769,9 @@ def register_tools(
             return payload
 
         return await _auto_retry_on_concurrent_edit(
-            attempt, max_retries=max_retries
+            attempt,
+            max_retries=max_retries,
+            retry_precondition=if_match is None,
         )
 
     @mcp.tool(
@@ -3013,7 +3036,9 @@ def register_tools(
             return payload
 
         return await _auto_retry_on_concurrent_edit(
-            attempt, max_retries=max_retries
+            attempt,
+            max_retries=max_retries,
+            retry_precondition=if_match is None,
         )
 
     @mcp.tool(
@@ -3562,7 +3587,9 @@ def register_tools(
             return payload
 
         return await _auto_retry_on_concurrent_edit(
-            attempt, max_retries=max_retries
+            attempt,
+            max_retries=max_retries,
+            retry_precondition=if_match is None,
         )
 
     @mcp.resource(

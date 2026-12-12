@@ -9277,6 +9277,70 @@ async def test_t47_auto_retry_exhausts_after_max_retries() -> None:
 
 
 @pytest.mark.asyncio
+async def test_t47_auto_retry_reruns_when_the_server_refuses_the_bridges_own_etag() -> None:
+    """A 412 on the etag the bridge just read is a race, and gets re-read.
+
+    SilverBullet 2.12.1 and 3.0.1 evaluate ``If-Match``. A read-modify-write
+    given no ``if_match`` threads the etag of its own read into the PUT, so a
+    412 there means another writer landed in between — the same race the
+    post-write verification catches on servers that ignore ``If-Match``.
+    """
+    gets = 0
+    puts: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal gets
+        if request.method == "GET":
+            gets += 1
+            return httpx.Response(
+                200, text=f"body {gets}\n", headers={"ETag": f'"v{gets}"'}
+            )
+        if request.method == "PUT":
+            puts.append(request.headers.get("If-Match"))
+            if len(puts) == 1:
+                return httpx.Response(412, text="Precondition Failed")
+            return httpx.Response(200, headers={"ETag": '"v3"'})
+        return httpx.Response(404)
+
+    server = _build(handler)
+    async with Client(server, raise_exceptions=True) as client:
+        result = await client.call_tool(
+            "append_to_page", {"name": "index.md", "text": "appended"}
+        )
+
+    assert result.is_error is False
+    # First attempt threaded the first read's etag and was refused; the retry
+    # re-read and threaded the second read's etag.
+    assert puts == ['"v1"', '"v2"']
+    assert _payload(result)["size_bytes"] == len("body 2\nappended")
+
+
+@pytest.mark.asyncio
+async def test_t47_auto_retry_leaves_a_caller_supplied_412_alone() -> None:
+    """A 412 on an ``if_match`` the caller passed is the caller's to resolve."""
+    puts: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, text="body\n", headers={"ETag": '"v1"'})
+        if request.method == "PUT":
+            puts.append(request.headers.get("If-Match"))
+            return httpx.Response(412, text="Precondition Failed")
+        return httpx.Response(404)
+
+    server = _build(handler)
+    async with Client(server, raise_exceptions=True) as client:
+        result = await client.call_tool(
+            "append_to_page",
+            {"name": "index.md", "text": "appended", "if_match": '"stale"'},
+        )
+
+    assert result.is_error is True
+    assert "precondition failed" in _text(result)
+    assert puts == ['"stale"']
+
+
+@pytest.mark.asyncio
 async def test_t47_auto_retry_passes_through_non_concurrent_edit_errors() -> None:
     """T47: the auto-retry only catches ``concurrent edit
     detected``; other ``ToolError`` shapes surface immediately.
