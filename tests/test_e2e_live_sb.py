@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import socket
 import time
 from contextlib import suppress
@@ -287,7 +288,11 @@ async def test_live_sb_write_read_list_and_precondition() -> None:
                     # ``hello\nappended\n``; move it to a new name and
                     # read it back from there. The original ``MARKER``
                     # name must be gone afterwards.
-                    moved_name = f"{MARKER}-moved"
+                    # The canonical name carries the suffix, so the
+                    # acknowledgement echoes it whatever resolves it (the
+                    # bridge on a stock server, SilverBullet on a resolving
+                    # one).
+                    moved_name = f"{MARKER}-moved.md"
                     moved = await session.call_tool(
                         "move_page",
                         {"name": MARKER, "new_name": moved_name},
@@ -866,39 +871,32 @@ async def test_if_match_stale_etag_returns_412() -> None:
                             "if_match": etag_a,
                         },
                     )
-                    # T31 closed negatively on this SB build:
-                    # the live SB does NOT honor ``If-Match`` on
-                    # PUT — it returns 200 regardless of the
-                    # header value. T46 documented this as
-                    # deliberate: the bridge's verification
-                    # helper no longer catches read-vs-write
-                    # races (it only catches races between the
-                    # bridge's PUT and the verification GET),
-                    # so a stale ``if_match`` from the caller
-                    # silently overwrites. This test documents
-                    # the SB fact (the precondition path never
-                    # fires) rather than asserting the bridge
-                    # surfaces a 412 — a future SB build that
-                    # honors ``If-Match`` would surface the 412
-                    # via :func:`_translate_sb_errors`'s
-                    # standard 412 clause (the T45 wording), at
-                    # which point this assertion can be tightened
-                    # to ``is_error=True`` and the wording check
-                    # below.
-                    assert stale_write.is_error is False, (
-                        f"T31 negative on this SB build: live "
-                        f"SB silently overwrites on a stale "
-                        f"if_match (no 412). Recorded as an SB "
-                        f"fact rather than a bridge failure; the "
-                        f"v1.2 / v1.3 concurrency story depends "
-                        f"on SB honoring ``If-Match``, which "
-                        f"this build does not. T46's verification "
-                        f"helper does NOT catch this case (only "
-                        f"races between the bridge's PUT and "
-                        f"verification GET); the agent's "
-                        f"responsibility to re-read on the agent "
-                        f"side if it wants staleness detection."
+                    # SilverBullet evaluates the precondition in
+                    # ``handle_fs_put`` (``evaluate_preconditions`` in
+                    # ``server/src/handlers/fs.rs``) on 2.12.1 and 3.0.1, so
+                    # the stale write is refused with 412 and the bridge
+                    # surfaces it through ``_translate_sb_errors``' standard
+                    # clause, T45 wording and all. The Go server the bridge
+                    # was first written against (2.4.1) ignored ``If-Match``
+                    # and overwrote silently; that build is not what this
+                    # test runs against.
+                    assert stale_write.is_error is True, (
+                        f"a write with a stale if_match must be refused; "
+                        f"got {stale_write.content!r}"
                     )
+                    stale_text = "".join(
+                        block.text
+                        for block in stale_write.content
+                        if getattr(block, "type", None) == "text"
+                    )
+                    assert "precondition failed" in stale_text, stale_text
+                    assert f'read_page("{T31_MARKER}")' in stale_text, stale_text
+
+                    # The refused write left the page alone.
+                    unchanged = await session.call_tool(
+                        "read_page", {"name": T31_MARKER}
+                    )
+                    assert (_payload(unchanged) or {}).get("body") == body_b
     finally:
         server_task.cancel()
         with suppress(asyncio.CancelledError):
@@ -935,7 +933,7 @@ async def _delete_t31a_marker(sb_url: str, sb_token: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_if_match_synthetic_etag_drifts_on_body_change() -> None:
+async def test_etag_is_stable_across_reads_and_drifts_on_body_change() -> None:
     sb_url, sb_token = _require_live_env()
     port = _free_port()
     host = "127.0.0.1"
@@ -974,16 +972,9 @@ async def test_if_match_synthetic_etag_drifts_on_body_change() -> None:
                 async with ClientSession(read, write) as session:
                     await session.initialize()
 
-                    # Step 1: write body_a. The envelope's ``etag``
-                    # is synthesized from ``X-Last-Modified`` +
-                    # ``X-Content-Length`` because SB strips
-                    # ``ETag`` on this build (the T31 fact). The
-                    # synthesized value is whatever
-                    # :func:`synthesize_etag` returns for the
-                    # response headers — what matters for this test
-                    # is that the envelope carries *some* etag so
-                    # the agent has a value to thread into a
-                    # follow-up write.
+                    # Step 1: write body_a. The envelope's ``etag`` is the
+                    # content revision the server reports, which is the value
+                    # its preconditions compare against.
                     created = await session.call_tool(
                         "write_page",
                         {"name": T31A_MARKER, "content": body_a},
@@ -993,33 +984,13 @@ async def test_if_match_synthetic_etag_drifts_on_body_change() -> None:
                     etag_a = created_payload.get("etag")
                     size_a = created_payload.get("size_bytes")
                     assert etag_a is not None, (
-                        "T31a: bridge envelope on a fresh write "
-                        "should carry *some* etag (real or "
-                        "synthesized); got None on this SB build. "
-                        "synthesize_etag fallback is not wired "
-                        "correctly."
+                        "the write envelope must carry the content revision "
+                        "the server reported; got None"
                     )
                     assert size_a is not None
-                    # The synthesized form on this SB build is
-                    # ``"<bytes>"`` (T44 — pre-T44 the form was
-                    # ``"<ms>-<bytes>"``; the mtime component was
-                    # dropped because the bridge stamps
-                    # ``X-Last-Modified`` with ``now_ms`` on every
-                    # PUT, which made the dashed form drift on
-                    # every write and caused T31b's
-                    # post-write verification to raise a
-                    # false-positive "concurrent edit detected"
-                    # on every successful write). Lock the exact
-                    # shape so a future regression that changes
-                    # the synthetic form (e.g. re-adding the
-                    # mtime component) fails loudly.
-                    assert etag_a.startswith('"') and etag_a.endswith('"')
-                    # Strip quotes and assert the body is a
-                    # numeric byte count — the only thing the
-                    # synthesized form tracks post-T44.
-                    assert etag_a.strip('"').isdigit(), (
-                        f"T31a / T44: synthesized etag should be "
-                        f"a quoted numeric byte count; got "
+                    assert re.fullmatch(r'"sha256:[0-9a-f]{64}"', etag_a), (
+                        f"the etag must be the server's sha256 content "
+                        f"revision, the form its If-Match check parses; got "
                         f"{etag_a!r}"
                     )
 
@@ -1036,10 +1007,9 @@ async def test_if_match_synthetic_etag_drifts_on_body_change() -> None:
                         _payload(read_again) or {}
                     ).get("etag")
                     assert etag_a_read == etag_a, (
-                        f"T31a: synthetic etag should be stable "
-                        f"across re-reads of the same body; got "
-                        f"{etag_a_read!r} after first read, "
-                        f"{etag_a!r} after write"
+                        f"the content revision must be stable across reads "
+                        f"of the same body; got {etag_a_read!r} on the read "
+                        f"and {etag_a!r} on the write"
                     )
 
                     # Step 3: write body_b (different length). The
@@ -1058,11 +1028,8 @@ async def test_if_match_synthetic_etag_drifts_on_body_change() -> None:
                     ).get("etag")
                     assert etag_b is not None
                     assert etag_b != etag_a, (
-                        f"T31a: synthetic etag should drift on a "
-                        f"body change; got the same value "
-                        f"{etag_b!r} for both writes. The "
-                        f"synthesize_etag fallback is "
-                        f"non-functional on this SB build."
+                        f"the content revision must change with the body; "
+                        f"got {etag_b!r} for both writes"
                     )
     finally:
         server_task.cancel()
@@ -1125,7 +1092,7 @@ async def _delete_t31b_marker(sb_url: str, sb_token: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_t31b_stale_if_match_succeeds_silently_on_this_sb_build() -> None:
+async def test_stale_if_match_is_refused_and_the_retry_lands() -> None:
     sb_url, sb_token = _require_live_env()
     port = _free_port()
     host = "127.0.0.1"
@@ -1223,34 +1190,46 @@ async def test_t31b_stale_if_match_succeeds_silently_on_this_sb_build() -> None:
                             "if_match": etag_a,
                         },
                     )
-                    assert stale_write.is_error is False, (
-                        f"T46: write with stale if_match "
-                        f"should *succeed* (the verification "
-                        f"helper only catches races between "
-                        f"the bridge's PUT and the verification "
-                        f"GET, not read-vs-write races); bridge "
-                        f"raised {_text(stale_write)!r}."
+                    # The server evaluates the precondition, so the stale
+                    # write never reaches the page.
+                    assert stale_write.is_error is True, (
+                        f"a write with a stale if_match must be refused; "
+                        f"got {stale_write.content!r}"
                     )
-                    # T23 ack envelope: the write landed.
-                    spayload = _payload(stale_write) or {}
+                    stale_text = "".join(
+                        block.text
+                        for block in stale_write.content
+                        if getattr(block, "type", None) == "text"
+                    )
+                    assert "precondition failed" in stale_text, stale_text
+                    unchanged = await session.call_tool(
+                        "read_page", {"name": T31B_MARKER}
+                    )
+                    assert (_payload(unchanged) or {}).get("body") == body_b
+
+                    # Re-read and retry with the etag the read carried: the
+                    # call the 412 wording told the agent to make.
+                    current = (_payload(unchanged) or {}).get("etag")
+                    assert current is not None
+                    retry = await session.call_tool(
+                        "write_page",
+                        {
+                            "name": T31B_MARKER,
+                            "content": body_c,
+                            "if_match": current,
+                        },
+                    )
+                    assert retry.is_error is False, retry
+                    spayload = _payload(retry) or {}
                     assert spayload.get("size_bytes") == len(
                         body_c.encode("utf-8")
                     ), (
-                        f"T46: ack envelope's size_bytes "
-                        f"({spayload.get('size_bytes')}) "
-                        f"doesn't match body_c's byte count "
+                        f"ack envelope's size_bytes "
+                        f"({spayload.get('size_bytes')}) doesn't match "
+                        f"body_c's byte count "
                         f"({len(body_c.encode('utf-8'))})"
                     )
 
-                    # Confirm the body actually changed on
-                    # disk — the silent-overwrite behavior is
-                    # the user's documented concern (T31
-                    # negative finding; the bridge can't
-                    # defend against it on SBs that ignore
-                    # ``If-Match``, and T46 explicitly
-                    # doesn't try — read-vs-write races need
-                    # either SB-side ``If-Match`` honoring or
-                    # agent-side re-read-after-failure).
                     read_back = await session.call_tool(
                         "read_page", {"name": T31B_MARKER}
                     )
