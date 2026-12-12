@@ -20,11 +20,8 @@ shape, paging, preconditions and errors.
   directly): `search_pages`, `pages_touching_topic`, `find_backlinks`,
   `journal_histogram`, `tag_summary`, `recent_pages`
 
-Page names are resolved by the server. A SilverBullet carrying
-`page-name-resolution.patch` reads the path as a page name, so `Foo` reaches
-`Foo.md`, `Report.shortlist` reaches `Report.shortlist.md`, and a real file
-such as `notes.txt` keeps its own name. A stock server gets `.md` appended by
-the bridge.
+Page names get `.md` appended unless they already end in `.md`, so
+`Report.shortlist` reaches `Report.shortlist.md`.
 `read_page` and `list_pages` page their results; follow `next_offset` until
 it is `null`.
 
