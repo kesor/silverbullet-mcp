@@ -13,7 +13,7 @@ with synthetic ``*.md`` files (one with daily-journal filename +
 frontmatter tags, one with a non-dated name, one with no frontmatter,
 one in a subdirectory, one in a hidden directory to confirm it's
 skipped). Each assertion is on the wire payload (``is_error``,
-``structured_content``, error text) so a future SDK rename of the
+the JSON payload, error text) so a future SDK rename of the
 registry attribute doesn't break the test.
 """
 
@@ -29,6 +29,7 @@ from mcp.client import Client
 from mcp_silverbullet.journal import JournalConfig
 from mcp_silverbullet.sb_client import SBClient
 from mcp_silverbullet.server import build_mcp
+from tool_results import payload as _payload
 
 
 TOKEN = "test-secret-do-not-use-in-prod"
@@ -77,7 +78,7 @@ async def test_journal_histogram_empty_space_returns_empty(tmp_path: Path) -> No
     assert result.is_error is False
     # The SDK turns ``dict[str, int]`` returns into a RootModel — the
     # payload is the dict itself, not wrapped in ``{"result": ...}``.
-    assert result.structured_content == {}
+    assert _payload(result) == {}
 
 
 @pytest.mark.asyncio
@@ -89,7 +90,7 @@ async def test_journal_histogram_buckets_by_filename_date(tmp_path: Path) -> Non
     server = _build(tmp_path)
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool("journal_histogram", {})
-    assert result.structured_content == {
+    assert _payload(result) == {
         "2026-01": 2, "2026-02": 1
     }
 
@@ -112,7 +113,7 @@ async def test_journal_histogram_falls_back_to_mtime_for_undated_files(
     server = _build(tmp_path)
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool("journal_histogram", {})
-    assert result.structured_content == {"2025-07": 1}
+    assert _payload(result) == {"2025-07": 1}
 
 
 @pytest.mark.asyncio
@@ -135,7 +136,7 @@ async def test_journal_histogram_prefix_filters_to_subtree(tmp_path: Path) -> No
     # ``2026-01`` / ``2026-02``. The exact ``2026-08`` key is
     # ``datetime.now(tz=UTC)``-dependent, so assert the keys exist
     # and that the dated counts are right.
-    sc = result.structured_content
+    sc = _payload(result)
     assert sc["2026-01"] == 1
     assert sc["2026-02"] == 1
     assert sum(sc.values()) == 3
@@ -151,7 +152,7 @@ async def test_journal_histogram_skips_hidden_directories(tmp_path: Path) -> Non
     server = _build(tmp_path)
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool("journal_histogram", {})
-    assert result.structured_content == {"2026-01": 1}
+    assert _payload(result) == {"2026-01": 1}
 
 
 @pytest.mark.asyncio
@@ -184,7 +185,7 @@ async def test_tag_summary_empty_space_returns_empty(tmp_path: Path) -> None:
     server = _build(tmp_path)
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool("tag_summary", {})
-    assert result.structured_content == {}
+    assert _payload(result) == {}
 
 
 @pytest.mark.asyncio
@@ -215,7 +216,7 @@ async def test_tag_summary_counts_scalar_and_list_tags(tmp_path: Path) -> None:
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool("tag_summary", {})
     # Sorted by count desc, ties broken by tag asc.
-    assert result.structured_content == {
+    assert _payload(result) == {
         "work": 2, "meta": 2, "book-review": 1, "daily-journal": 1
     }
 
@@ -228,7 +229,7 @@ async def test_tag_summary_preserves_case(tmp_path: Path) -> None:
     server = _build(tmp_path)
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool("tag_summary", {})
-    assert result.structured_content == {"daily": 1, "Daily": 1}
+    assert _payload(result) == {"daily": 1, "Daily": 1}
 
 
 @pytest.mark.asyncio
@@ -240,7 +241,7 @@ async def test_tag_summary_strips_surrounding_quotes(tmp_path: Path) -> None:
     server = _build(tmp_path)
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool("tag_summary", {})
-    assert result.structured_content == {"meta": 3}
+    assert _payload(result) == {"meta": 3}
 
 
 @pytest.mark.asyncio
@@ -252,7 +253,7 @@ async def test_tag_summary_handles_malformed_frontmatter(tmp_path: Path) -> None
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool("tag_summary", {})
     # The broken file contributes nothing; the good file counts ``real``.
-    assert result.structured_content == {"real": 1}
+    assert _payload(result) == {"real": 1}
 
 
 @pytest.mark.asyncio
@@ -262,7 +263,7 @@ async def test_tag_summary_prefix_filters_to_subtree(tmp_path: Path) -> None:
     server = _build(tmp_path)
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool("tag_summary", {"prefix": "Contacts"})
-    assert result.structured_content == {"contact": 1}
+    assert _payload(result) == {"contact": 1}
 
 
 # --- recent_pages ------------------------------------------------------
@@ -273,7 +274,7 @@ async def test_recent_pages_empty_space_returns_empty(tmp_path: Path) -> None:
     server = _build(tmp_path)
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool("recent_pages", {})
-    assert result.structured_content == {"result": []}
+    assert _payload(result) == {"result": []}
 
 
 @pytest.mark.asyncio
@@ -291,7 +292,7 @@ async def test_recent_pages_returns_newest_first(tmp_path: Path) -> None:
     server = _build(tmp_path)
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool("recent_pages", {})
-    names = [row["name"] for row in result.structured_content["result"]]
+    names = [row["name"] for row in _payload(result)["result"]]
     assert names == ["c.md", "b.md", "a.md"]
 
 
@@ -310,12 +311,12 @@ async def test_recent_pages_truncates_to_limit(tmp_path: Path) -> None:
     server = _build(tmp_path)
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool("recent_pages", {"limit": 2})
-        names = [row["name"] for row in result.structured_content["result"]]
+        names = [row["name"] for row in _payload(result)["result"]]
         assert names == ["c.md", "b.md"]
         # ``limit=0`` returns the empty list (not an error).
         result = await client.call_tool("recent_pages", {"limit": 0})
         assert result.is_error is False
-        assert result.structured_content == {"result": []}
+        assert _payload(result) == {"result": []}
 
 
 @pytest.mark.asyncio
@@ -326,7 +327,7 @@ async def test_recent_pages_carries_name_mtime_iso_size_bytes(tmp_path: Path) ->
     server = _build(tmp_path)
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool("recent_pages", {})
-    [row] = result.structured_content["result"]
+    [row] = _payload(result)["result"]
     assert row["name"] == "note.md"
     assert row["size_bytes"] == len("hello world")
     # ``mtime_iso`` is an ISO-8601 string ending in ``+00:00``.
@@ -351,7 +352,7 @@ async def test_recent_pages_prefix_filters_to_subtree(tmp_path: Path) -> None:
     server = _build(tmp_path)
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool("recent_pages", {"prefix": "Daily"})
-    names = [row["name"] for row in result.structured_content["result"]]
+    names = [row["name"] for row in _payload(result)["result"]]
     assert names == ["Daily/2026-01-06.md", "Daily/2026-01-05.md"]
 
 
@@ -367,5 +368,6 @@ async def test_recent_pages_skips_hidden_directories(tmp_path: Path) -> None:
     server = _build(tmp_path)
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool("recent_pages", {})
-    names = [row["name"] for row in result.structured_content["result"]]
+    names = [row["name"] for row in _payload(result)["result"]]
     assert names == ["Daily/2026-01-05.md"]
+

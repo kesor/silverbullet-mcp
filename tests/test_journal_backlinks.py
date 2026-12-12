@@ -35,6 +35,7 @@ from mcp.client import Client
 from mcp_silverbullet.journal import JournalConfig
 from mcp_silverbullet.sb_client import SBClient
 from mcp_silverbullet.server import build_mcp
+from tool_results import payload as _payload
 
 
 TOKEN = "test-secret-do-not-use-in-prod"
@@ -64,7 +65,7 @@ def _write(tmp: Path, name: str, body: str) -> None:
 
 
 def _entries(result) -> list[dict[str, object]]:
-    return list(result.structured_content["result"])
+    return list(_payload(result)["result"])
 
 
 # --- input validation --------------------------------------------------
@@ -549,3 +550,4 @@ async def test_find_backlinks_line_numbers_are_one_indexed(
     assert result.is_error is False
     entries = _entries(result)
     assert entries[0]["line"] == 3
+

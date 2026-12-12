@@ -6,15 +6,29 @@ side-car on loopback; it does not provision tunnels.
 
 Architecture and threat model: [`docs/design.md`](docs/design.md).
 
+Page names are resolved by SilverBullet, not by this bridge. Every page
+request carries `X-Resolve-Page-Names: 1`, and a server carrying
+`page-name-resolution.patch` (see `~/src/nix/modules/services/silverbullet/`)
+reads the path as a page name: `Foo` and `Report.shortlist` reach
+`Foo.md` and `Report.shortlist.md`, and a real file such as `notes.txt`
+keeps its own name. The server reports the path it used in
+`X-Resolved-Path`, which the bridge echoes as `name_resolution`. Against
+a stock SilverBullet the bridge appends `.md` itself, exactly as before.
+
 ## What it exposes
 
 **Fourteen tools + one resource template.** Every write tool returns
 the new etag on every successful write — read it and feed it back via
 `if_match` on the next call to fail fast on stale etags.
 
-- `read_page(name)` → `{body, etag, size_bytes, last_modified_ms}`
-  — markdown body and metadata. `etag` is `None` if SB stripped the
-  `ETag` response header.
+- `read_page(name, offset=0, max_bytes=15000)` → `{body, etag,
+  size_bytes, last_modified_ms, offset, total_chars, complete,
+  next_offset}` — markdown body and metadata. `etag` is `None` if SB
+  stripped the `ETag` response header. The body comes back in chunks
+  of at most `max_bytes` bytes as encoded in the JSON result; call
+  again with `offset=next_offset` until it is `null` and concatenate.
+  `complete` is true only when one chunk holds the whole body, so
+  never write back a body read with `complete=false`.
 - `page_exists(name)` → `bool` — `True` on 200, `False` on 404,
   `ToolError` on 5xx so "no, proceed" stays distinct from "SB is broken".
 - `write_page(name, content, if_match?)` → `{name, etag, size_bytes,
@@ -24,7 +38,7 @@ the new etag on every successful write — read it and feed it back via
 - `create_page(name, content)` → same envelope as `write_page` — but
   refuses to overwrite an existing page, surfacing
   `ToolError("page already exists: {name}; use write_page to overwrite")`
-  on collision. `if_match="*"` is implied; use `write_page` directly
+  on collision. It sends `If-None-Match: *`; use `write_page` directly
   if you want to write with a precondition.
 - `append_to_page(name, text, if_match?, dry_run=False)` — read-modify-
   write append (one newline separator inserted unless the body
@@ -59,15 +73,19 @@ the new etag on every successful write — read it and feed it back via
   last_modified_ms=None, created_ms=None}` — hard delete; SB's
   DELETE response doesn't echo timestamps / size. Empty `name`
   raises `ToolError("name must not be empty")` upfront (T40).
-- `list_pages(prefix?, contains?)` → `[{name, etag, size_bytes,
-  last_modified_ms, created_ms}][]` — sends `X-Sync-Mode: 1` so SB
+- `list_pages(prefix?, contains?, offset=0, limit=50)` →
+  `{result: [{name, etag, size_bytes, last_modified_ms, created_ms}],
+  total, offset, next_offset}` — sends `X-Sync-Mode: 1` so SB
   2.x returns JSON from `GET /.fs` instead of 307-redirecting to
-  the SPA. `prefix=` does `startswith` matching (unchanged from v1);
+  the SPA. Rows are sorted by name; call again with
+  `offset=next_offset` until it is `null`. `prefix=` does `startswith`
+  matching (unchanged from v1);
   `contains=` (T37) does substring matching against the page name.
   Both filters compose as AND when both are set; either empty is a
   no-op for that criterion; both empty returns the full listing.
   Both filters run client-side *before* per-page hydration, so a
-  narrow filter reduces the N+1 round-trip count. The etag field
+  narrow filter reduces the N+1 round-trip count, and hydration
+  covers only the rows on the returned page. The etag field
   is `null` on this SB build unless you opt in to per-page
   hydration with `MCP_SILVERBULLET_LIST_PAGES_HYDRATE_ETAGS=1`
   (one GET per row; partial failures leave the affected row's etag

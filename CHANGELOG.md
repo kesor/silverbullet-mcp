@@ -8,6 +8,51 @@ Versions correspond to the build-map (wayfinder) charts under
 `docs/wayfinder/`. The map for an in-flight version lists the open
 tickets; this file records what's already shipped.
 
+## [v1.7] — fit MCP gateway limits, create_page precondition, dotted names
+
+### Fixed
+
+- **Results were sent twice.** Every dict result went out as a JSON
+  text block *and* as `structuredContent`; list results became one text
+  block per row. Gateways that cap result size (the Grok connectors
+  gateway keeps ~20 000 text bytes and drops `structuredContent` when
+  over budget) cut `read_page` at about half the page and `list_pages`
+  at ~64 rows. Tools now register with `structured_output=False` and
+  return one JSON text block; non-dict returns keep the old
+  `{"result": value}` shape.
+- **`create_page` refused every new page.** It sent `If-Match: *`,
+  which means "only if it exists" (RFC 9110 §13.1.1); SilverBullet
+  2.12.1 answers 412 for a new page, which the tool reported as
+  "page already exists". It now sends `If-None-Match: *`.
+- **Dotted page names 404'd.** `_normalize_page_name` treated any dot in
+  the basename as an extension, so `Deep Dive.shortlist` was fetched as
+  `/.fs/Deep Dive.shortlist` although the page is
+  `Deep Dive.shortlist.md`. Page names are now resolved by SilverBullet:
+  every page request carries `X-Resolve-Page-Names: 1`, and a server
+  with `page-name-resolution.patch` reads the path as a page name and
+  answers with the path it used in `X-Resolved-Path`. `Foo` reaches
+  `Foo.md`, `Report.shortlist` reaches `Report.shortlist.md`, and a real
+  file such as `notes.txt` keeps its own name. A stock server gets `.md`
+  appended by the client, unchanged from v1.6.
+
+### Added
+
+- `read_page(offset=0, max_bytes=15000)`: bodies are returned in chunks
+  of at most `max_bytes` bytes as encoded in the JSON result, with
+  `offset`, `total_chars`, `complete` and `next_offset`. A chunk always
+  carries at least one character, so `next_offset` advances.
+- `list_pages(offset=0, limit=50)`: returns `{result, total, offset,
+  next_offset}`; rows are sorted by name so pages do not shift between
+  calls; etag hydration runs only for the returned slice.
+
+### Breaking
+
+- `structuredContent` is no longer sent and tools publish no
+  `outputSchema`. Parse the single JSON text block.
+- `list_pages` returns an object instead of a bare list.
+- Large `read_page` results come in chunks; follow `next_offset`.
+- Dotted names without `.md` resolve to `<name>.md`.
+
 ## [v1.4] — JWT inbound auth + discovery-surface clarity
 
 Build map: [`docs/wayfinder/map-v1.4.md`](docs/wayfinder/map-v1.4.md).

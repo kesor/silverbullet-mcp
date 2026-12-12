@@ -44,6 +44,7 @@ from mcp_silverbullet.journal import (
 )
 from mcp_silverbullet.sb_client import SBClient
 from mcp_silverbullet.server import build_mcp
+from tool_results import payload as _payload
 
 
 TOKEN = "test-secret-do-not-use-in-prod"
@@ -244,13 +245,13 @@ async def test_build_mcp_registers_journal_tools_when_gate_is_on(
         # ``{"result": …}``.
         empty = await client.call_tool("journal_histogram", {})
         assert empty.is_error is False
-        assert empty.structured_content == {}
+        assert _payload(empty) == {}
         empty = await client.call_tool("tag_summary", {})
         assert empty.is_error is False
-        assert empty.structured_content == {}
+        assert _payload(empty) == {}
         empty = await client.call_tool("recent_pages", {})
         assert empty.is_error is False
-        assert empty.structured_content == {"result": []}
+        assert _payload(empty) == {"result": []}
         # T12: ``pages_touching_topic`` no longer raises the
         # skeleton error — an empty ``tmp_path`` against an empty
         # query returns the empty result shape (``{"result": []}``,
@@ -260,7 +261,7 @@ async def test_build_mcp_registers_journal_tools_when_gate_is_on(
             "pages_touching_topic", {"query": "anything"}
         )
         assert result.is_error is False
-        assert result.structured_content == {"result": []}
+        assert _payload(result) == {"result": []}
         # T35: ``find_backlinks`` round-trips against an empty
         # ``tmp_path`` — an empty space is a valid (empty) backlink
         # graph, so the call returns ``[]`` rather than raising.
@@ -272,7 +273,7 @@ async def test_build_mcp_registers_journal_tools_when_gate_is_on(
             "find_backlinks", {"target": "anything"}
         )
         assert result.is_error is False
-        assert result.structured_content == {"result": []}
+        assert _payload(result) == {"result": []}
 
 
 # --- register_journal_tools is a no-op when the gate is off -----------
@@ -294,3 +295,4 @@ def test_register_journal_tools_no_ops_when_disabled() -> None:
     # regress to a partial registration when the disabled-config
     # short-circuit is touched.
     assert mcp is not None
+

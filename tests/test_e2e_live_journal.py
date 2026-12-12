@@ -29,6 +29,7 @@ from mcp.client.streamable_http import streamable_http_client
 
 from mcp_silverbullet.journal import JournalConfig
 from mcp_silverbullet.main import Settings, serve
+from tool_results import payload as _payload
 
 INBOUND_TOKEN = "e2e-live-journal-inbound-token"
 
@@ -140,7 +141,7 @@ async def test_live_journal_histogram_tag_summary_recent_pages() -> None:
                         "journal_histogram", {}
                     )
                     assert histogram.is_error is False, histogram
-                    payload = histogram.structured_content or {}
+                    payload = _payload(histogram) or {}
                     assert isinstance(payload, dict)
                     assert payload, (
                         "journal_histogram against the live space "
@@ -159,7 +160,7 @@ async def test_live_journal_histogram_tag_summary_recent_pages() -> None:
                     # bare-dict wire shape as histogram.
                     tags = await session.call_tool("tag_summary", {})
                     assert tags.is_error is False, tags
-                    tag_payload = tags.structured_content or {}
+                    tag_payload = _payload(tags) or {}
                     assert "daily" in tag_payload, (
                         f"expected 'daily' in tag_summary keys; "
                         f"got {sorted(tag_payload)[:10]}"
@@ -172,7 +173,7 @@ async def test_live_journal_histogram_tag_summary_recent_pages() -> None:
                         "recent_pages", {"limit": 5, "prefix": "Daily"}
                     )
                     assert recent.is_error is False, recent
-                    rows = (recent.structured_content or {}).get("result", [])
+                    rows = (_payload(recent) or {}).get("result", [])
                     assert len(rows) == 5, (
                         f"recent_pages(limit=5, prefix='Daily') returned "
                         f"{len(rows)} rows, want 5"
@@ -194,3 +195,4 @@ async def test_live_journal_histogram_tag_summary_recent_pages() -> None:
         server_task.cancel()
         with suppress(asyncio.CancelledError):
             await server_task
+
