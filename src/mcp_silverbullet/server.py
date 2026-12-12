@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import base64
+import binascii
 import contextlib
 import difflib
 import functools
 import json
+import mimetypes
+import re
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -162,12 +167,11 @@ _READ_CHUNK_BYTES = 15000
 _LIST_PAGE_LIMIT = 50
 
 _EDIT_CONTRACT = (
-    " Reads the page, edits it and writes it back with If-Match on the "
-    "read's etag. if_match ('*' = must exist, or an etag) is checked "
-    "against the read. dry_run=true returns {dry_run, original, patched, "
-    "diff} without writing; input errors and a stale if_match still raise. "
-    "A concurrent edit is retried up to max_retries times (default 3; 0 "
-    "disables). Returns {name, etag, size_bytes, last_modified_ms, "
+    " Read-modify-write guarded by the read's etag; if_match ('*' or an "
+    "etag) is checked against the read. dry_run=true returns {dry_run, "
+    "original, patched, diff} and writes nothing; bad input and a stale "
+    "if_match still raise. Concurrent edits retry up to max_retries "
+    "(default 3). Returns {name, etag, size_bytes, last_modified_ms, "
     "created_ms}."
 )
 
@@ -221,6 +225,48 @@ def _normalize_page_name(name: str) -> str:
     if not stripped or stripped.endswith(".md"):
         return stripped
     return stripped + ".md"
+
+
+_ATTACHMENT_CAP_BYTES = 4 * 1024 * 1024
+# base64 of this many bytes stays under read_page's default chunk.
+_ATTACHMENT_CHUNK_BYTES = 11000
+_SCAN_CONCURRENCY = 8
+
+
+def _attachment_path(path: str) -> str:
+    stripped = path.strip().lstrip("/")
+    if not stripped:
+        raise ToolError("path must not be empty")
+    if stripped.endswith(".md"):
+        raise ToolError(f"{stripped} is a page; use the page tools")
+    return stripped
+
+
+def _mime(path: str) -> str:
+    if path.endswith(".md"):
+        return "text/markdown"
+    return mimetypes.guess_type(path)[0] or "application/octet-stream"
+
+
+def _link_target(path: str) -> str:
+    return path.removesuffix(".md")
+
+
+def _rewrite_links(body: str, old: str, new: str) -> str:
+    encoded = old.replace(" ", "%20")
+    pattern = re.compile(
+        r"(\[\[/?)" + re.escape(old) + r"(?=[\]|#@])"
+        r"|(\]\(<?/?)(" + re.escape(old) + "|" + re.escape(encoded) + r")(?=[)#>\s])"
+    )
+
+    def sub(match: re.Match[str]) -> str:
+        if match.group(1) is not None:
+            return match.group(1) + new
+        if match.group(3) != old:
+            return match.group(2) + new.replace(" ", "%20")
+        return match.group(2) + new
+
+    return pattern.sub(sub, body)
 
 
 def _name_resolution_payload(
@@ -803,24 +849,102 @@ def register_tools(
 
         return await edit_page(name, edit, if_match, dry_run, max_retries)
 
+    async def move_file(
+        src: str,
+        dst: str,
+        if_match: str | None,
+        rewrite_links: bool,
+        dry_run: bool,
+    ) -> dict[str, object]:
+        old, new = _link_target(src), _link_target(dst)
+        if dry_run:
+            async with _translate_sb_errors(src):
+                await sb_client.read_page_meta(src)
+            return {"dry_run": True, "backlinks": await scan_backlinks(old, new)}
+        async with _translate_sb_errors(src):
+            data, _, content_type = await sb_client.read_file(src)
+            if src.endswith(".md"):
+                _check_body_size(data.decode("utf-8", "replace"))
+            try:
+                new_meta = await sb_client.write_file(
+                    dst, data, content_type or _mime(dst), if_none_match=True
+                )
+            except PreconditionFailed as exc:
+                raise ToolError(
+                    f"destination page already exists: {dst}; refusing to overwrite"
+                ) from exc
+        failed = f"moved body to {dst} but failed to delete {src}"
+        try:
+            await sb_client.delete_page(src, if_match=if_match)
+        except PreconditionFailed as exc:
+            raise ToolError(
+                f"{failed}: precondition failed; check if_match/if_none_match; both now exist"
+            ) from exc
+        except PageNotFound as exc:
+            raise ToolError(
+                f"moved body to {dst} but {src} was already deleted before the cleanup step"
+            ) from exc
+        except ServerError as exc:
+            raise ToolError(f"{failed}: {exc}; both now exist") from exc
+        except httpx.TimeoutException as exc:
+            raise ToolError(f"{failed}: silverbullet request timed out; both now exist") from exc
+        payload = _write_meta_to_payload(new_meta)
+        if rewrite_links:
+            payload["backlinks"] = await rewrite_backlinks(old, new)
+        return payload
+
+    async def scan_backlinks(old: str, new: str) -> list[str]:
+        async with _translate_sb_errors(""):
+            names = [m.name for m in await sb_client.list_pages()]
+        gate = asyncio.Semaphore(_SCAN_CONCURRENCY)
+
+        async def links(name: str) -> bool:
+            async with gate:
+                try:
+                    page = await sb_client.read_page(name)
+                except (SBError, httpx.TimeoutException):
+                    return False
+            body = page.body or ""
+            return _rewrite_links(body, old, new) != body
+
+        md = sorted(n for n in names if n.endswith(".md"))
+        hits = await asyncio.gather(*(links(n) for n in md))
+        return [n for n, hit in zip(md, hits) if hit]
+
+    async def rewrite_backlinks(old: str, new: str) -> dict[str, object]:
+        rewritten: list[str] = []
+        failed: list[dict[str, str]] = []
+        for name in await scan_backlinks(old, new):
+            try:
+                await edit_page(
+                    name, lambda b: _rewrite_links(b, old, new), None, False, 3
+                )
+                rewritten.append(name)
+            except ToolError as exc:
+                failed.append({"name": name, "error": str(exc)})
+        return {"rewritten": rewritten, "failed": failed}
+
     @mcp.tool(
         title="Move page",
         description=(
-            "Rename a page to new_name, keeping the body. The destination"
-            " is written with If-None-Match: * so it never overwrites "
-            "('destination page already exists'); then the source is "
-            "deleted, guarded by if_match. If that delete fails, the "
-            "error says both pages now exist. Same name is a no-op read "
-            "that never raises 412, even with a stale if_match. Returns "
-            "the destination's {name, etag, size_bytes, last_modified_ms,"
-            " created_ms}."
+            "Rename a page, byte-exact. The destination is written with "
+            "If-None-Match: * so it never overwrites; then the source is "
+            "deleted, guarded by if_match; if that fails the error says "
+            "both pages now exist. Same name is a no-op read that never "
+            "raises 412. rewrite_links (default true) then fixes [[name]],"
+            " [[name|x]], [[name#x]], ![[name]] and ](name) in all pages, "
+            "adding backlinks {rewritten, failed}. dry_run=true writes "
+            "nothing and returns {dry_run, backlinks}. Returns the "
+            "destination's "
+            "{name, etag, size_bytes, last_modified_ms, created_ms}."
         ),
     )
     async def move_page(
         name: str,
         new_name: str,
         if_match: str | None = None,
-        max_retries: int = 3,
+        rewrite_links: bool = True,
+        dry_run: bool = False,
     ) -> dict[str, object]:
         _validate_nonempty_name(name)
         _validate_nonempty_name(new_name)
@@ -829,67 +953,140 @@ def register_tools(
         if resolved_name == resolved_new_name:
             async with _translate_sb_errors(resolved_name):
                 page = await sb_client.read_page(resolved_name)
-                payload = _write_meta_to_payload(page)
-                payload.update(
-                    _name_resolution_payload(name, resolved_name)
-                )
-                return payload
-
-        async def attempt() -> dict[str, object]:
-            async with _translate_sb_errors(resolved_name):
-                page = await sb_client.read_page(resolved_name)
-                body = page.body or ""
-                _check_body_size(body)
-                try:
-                    new_meta = await sb_client.write_page(
-                        resolved_new_name, body, if_none_match=True
-                    )
-                except PreconditionFailed as exc:
-                    raise ToolError(
-                        f"destination page already exists: "
-                        f"{resolved_new_name}; "
-                        f"refusing to overwrite"
-                    ) from exc
-            try:
-                await sb_client.delete_page(
-                    resolved_name, if_match=if_match
-                )
-            except PreconditionFailed as exc:
-                raise ToolError(
-                    f"moved body to {resolved_new_name} but failed to "
-                    f"delete {resolved_name}: precondition failed; "
-                    f"check if_match/if_none_match; both now exist"
-                ) from exc
-            except PageNotFound as exc:
-                raise ToolError(
-                    f"moved body to {resolved_new_name} but "
-                    f"{resolved_name} was already deleted before the "
-                    f"cleanup step"
-                ) from exc
-            except ServerError as exc:
-                raise ToolError(
-                    f"moved body to {resolved_new_name} but failed to "
-                    f"delete {resolved_name}: {exc}; both now exist"
-                ) from exc
-            except httpx.TimeoutException as exc:
-                raise ToolError(
-                    f"moved body to {resolved_new_name} but failed to "
-                    f"delete {resolved_name}: silverbullet request "
-                    f"timed out; both now exist"
-                ) from exc
-            await _verify_concurrency_token(
-                sb_client,
-                resolved_name,
-                post_write_meta=new_meta,
-                expected_etag=if_match,
+            payload = _write_meta_to_payload(page)
+        else:
+            payload = await move_file(
+                resolved_name, resolved_new_name, if_match, rewrite_links, dry_run
             )
-            payload = _write_meta_to_payload(new_meta)
-            payload.update(_name_resolution_payload(name, resolved_name))
-            return payload
+        payload.update(_name_resolution_payload(name, resolved_name))
+        return payload
 
-        return await _auto_retry_on_concurrent_edit(
-            attempt, max_retries=max_retries
-        )
+    @mcp.tool(
+        title="Read attachment",
+        description=(
+            "Read a non-page file (image, PDF) by its exact path. Returns "
+            "{name, mime, size_bytes, etag, last_modified_ms, base64, "
+            "offset, next_offset}: base64 of up to max_bytes raw bytes. "
+            "Call again with offset=next_offset until it is null and join"
+            " the decoded bytes."
+        ),
+    )
+    async def read_attachment(
+        path: str, offset: int = 0, max_bytes: int = _ATTACHMENT_CHUNK_BYTES
+    ) -> dict[str, object]:
+        _check_paging(offset, max_bytes=max_bytes)
+        path = _attachment_path(path)
+        async with _translate_sb_errors(path):
+            data, meta, content_type = await sb_client.read_file(path)
+        end = min(offset + max_bytes, len(data))
+        return {
+            "name": path,
+            "mime": content_type or _mime(path),
+            "size_bytes": len(data),
+            "etag": meta.etag,
+            "last_modified_ms": meta.last_modified_ms,
+            "base64": base64.b64encode(data[offset:end]).decode("ascii"),
+            "offset": min(offset, len(data)),
+            "next_offset": end if end < len(data) else None,
+        }
+
+    @mcp.tool(
+        title="Write attachment",
+        description=(
+            "Create or overwrite a non-page file at its exact path from "
+            "base64; the MIME type follows the extension. if_match as in "
+            "write_page; create_only=true refuses to overwrite. Max 4 MiB."
+            " Returns {name, etag, size_bytes, last_modified_ms, "
+            "created_ms}."
+        ),
+    )
+    async def write_attachment(
+        path: str,
+        base64_data: str,
+        if_match: str | None = None,
+        create_only: bool = False,
+    ) -> dict[str, object]:
+        path = _attachment_path(path)
+        try:
+            data = base64.b64decode(base64_data, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ToolError("base64_data is not valid base64") from exc
+        if not data:
+            raise ToolError("base64_data must not be empty")
+        if len(data) > _ATTACHMENT_CAP_BYTES:
+            raise ToolError(f"body too large: limit is {_BODY_LIMIT_MIB} MiB")
+        async with _translate_sb_errors(path):
+            meta = await sb_client.write_file(
+                path, data, _mime(path), if_match=if_match, if_none_match=create_only
+            )
+        return _write_meta_to_payload(meta)
+
+    @mcp.tool(
+        title="Move attachment",
+        description=(
+            "move_page for a non-page file at its exact path: byte-exact,"
+            " same if_match, rewrite_links and dry_run."
+        ),
+    )
+    async def move_attachment(
+        path: str,
+        new_path: str,
+        if_match: str | None = None,
+        rewrite_links: bool = True,
+        dry_run: bool = False,
+    ) -> dict[str, object]:
+        path, new_path = _attachment_path(path), _attachment_path(new_path)
+        if path == new_path:
+            raise ToolError("path and new_path are the same")
+        return await move_file(path, new_path, if_match, rewrite_links, dry_run)
+
+    @mcp.tool(
+        title="Delete attachment",
+        description="delete_page for a non-page file at its exact path.",
+    )
+    async def delete_attachment(
+        path: str, if_match: str | None = None
+    ) -> dict[str, object]:
+        path = _attachment_path(path)
+        async with _translate_sb_errors(path):
+            meta = await sb_client.delete_page(path, if_match=if_match)
+        return _write_meta_to_payload(meta)
+
+    @mcp.tool(
+        title="Server info",
+        description=(
+            "SilverBullet's version as {version} (null if unreported)."
+        ),
+    )
+    async def server_info() -> dict[str, object]:
+        async with _translate_sb_errors(""):
+            return {"version": await sb_client.server_version()}
+
+    @mcp.tool(
+        title="Evaluate Lua",
+        description=(
+            "Run Space Lua via SilverBullet's Runtime API (needs Chrome "
+            "on the server); returns {result}. code is an expression, e.g."
+            " query[[from index.tag 'page' limit 3]], or with script=true "
+            "statements ending in return. It can write to the space."
+        ),
+    )
+    async def eval_lua(
+        code: str, script: bool = False, timeout_s: int = 30
+    ) -> dict[str, object]:
+        _validate_nonempty_value(code, label="code")
+        try:
+            async with _translate_sb_errors(""):
+                result = await sb_client.eval_lua(
+                    code, script=script, timeout_s=timeout_s
+                )
+        except ToolError as exc:
+            if isinstance(exc.__cause__, PageNotFound):
+                raise ToolError(
+                    "this SilverBullet has no Runtime API (/.runtime/lua)"
+                ) from exc
+            raise
+        return {"result": result}
 
     @mcp.tool(
         title="List pages",
@@ -900,9 +1097,8 @@ def register_tools(
             "contains any part; both must match when both are set. limit "
             "defaults to 50. Call again with offset=next_offset until it "
             "is null. etag is null unless the server sets "
-            "MCP_SILVERBULLET_LIST_PAGES_HYDRATE_ETAGS=1. Rows are files:"
-            " a non-.md row cannot be read, because names resolve to "
-            "name.md. Filters match page names only; body search is "
+            "MCP_SILVERBULLET_LIST_PAGES_HYDRATE_ETAGS=1. Non-.md rows "
+            "are attachments: use the *_attachment tools. Filters match page names only; body search is "
             "search_pages, which exists only when the server enables "
             "journal tools."
         ),

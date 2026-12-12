@@ -4,6 +4,18 @@ All notable changes to `mcp-silverbullet` are recorded here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased] — attachments, backlinks, runtime
+
+### Added
+
+- `read_attachment`, `write_attachment`, `move_attachment`,
+  `delete_attachment`: non-page files as base64, byte-exact, with MIME.
+- `move_page` and `move_attachment` rewrite wiki links, embeds and
+  markdown links in every page (`rewrite_links`, `dry_run`). Moves copy
+  raw bytes.
+- `server_info` (version from `/.ping`) and `eval_lua`
+  (`/.runtime/lua`, `/.runtime/lua_script`).
+
 ## [Unreleased] — cut prose and bloat
 
 ### Changed
