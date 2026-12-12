@@ -15,6 +15,10 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   and the design and competitive docs. The README now covers only
   running the server.
 - The five edit tools share one read-edit-write helper.
+- Page names are appended client-side again. v1.7 asked the server to
+  resolve them, which reached non-`.md` files but needed a patched
+  SilverBullet and a header; that path is gone, so `read_page("notes.txt")`
+  looks up `notes.txt.md` as it did before v1.7.
 
 ### Fixed
 
