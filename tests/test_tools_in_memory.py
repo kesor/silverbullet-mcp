@@ -330,7 +330,7 @@ async def test_move_page_normalizes_both_names() -> None:
     server = _build(handler)
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool(
-            "move_page", {"name": "Foo", "new_name": "Bar"}
+            "move_page", {"rewrite_links": False, "name": "Foo", "new_name": "Bar"}
         )
 
     assert result.is_error is False
@@ -357,7 +357,7 @@ async def test_move_page_same_name_normalizes_both() -> None:
     server = _build(handler)
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool(
-            "move_page", {"name": "Foo", "new_name": "Foo.md"}
+            "move_page", {"rewrite_links": False, "name": "Foo", "new_name": "Foo.md"}
         )
 
     assert result.is_error is False
@@ -3200,7 +3200,7 @@ async def test_move_page_returns_new_etag_on_200() -> None:
     server = _build(handler)
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool(
-            "move_page", {"name": "old.md", "new_name": "new.md"}
+            "move_page", {"rewrite_links": False, "name": "old.md", "new_name": "new.md"}
         )
 
     assert result.is_error is False
@@ -3234,7 +3234,7 @@ async def test_move_page_same_name_is_no_op() -> None:
     server = _build(handler)
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool(
-            "move_page", {"name": "self.md", "new_name": "self.md"}
+            "move_page", {"rewrite_links": False, "name": "self.md", "new_name": "self.md"}
         )
 
     assert result.is_error is False
@@ -3256,7 +3256,7 @@ async def test_move_page_same_name_missing_returns_404_tool_error() -> None:
     server = _build(handler)
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool(
-            "move_page", {"name": "ghost.md", "new_name": "ghost.md"}
+            "move_page", {"rewrite_links": False, "name": "ghost.md", "new_name": "ghost.md"}
         )
 
     assert result.is_error is True
@@ -3279,7 +3279,7 @@ async def test_move_page_forwards_if_match_to_delete() -> None:
     async with Client(server, raise_exceptions=True) as client:
         await client.call_tool(
             "move_page",
-            {"name": "old.md", "new_name": "new.md", "if_match": '"v1"'},
+            {"rewrite_links": False, "name": "old.md", "new_name": "new.md", "if_match": '"v1"'},
         )
 
     assert seen_if_match[:3] == ["", "", '"v1"']
@@ -3293,7 +3293,7 @@ async def test_move_page_404_on_read_returns_tool_error() -> None:
     server = _build(handler)
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool(
-            "move_page", {"name": "missing.md", "new_name": "new.md"}
+            "move_page", {"rewrite_links": False, "name": "missing.md", "new_name": "new.md"}
         )
 
     assert result.is_error is True
@@ -3310,7 +3310,7 @@ async def test_move_page_destination_exists_returns_destination_collision_error(
     server = _build(handler)
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool(
-            "move_page", {"name": "old.md", "new_name": "new.md"}
+            "move_page", {"rewrite_links": False, "name": "old.md", "new_name": "new.md"}
         )
 
     assert result.is_error is True
@@ -3332,7 +3332,7 @@ async def test_move_page_delete_412_returns_atomicity_caveat_error() -> None:
     server = _build(handler)
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool(
-            "move_page", {"name": "old.md", "new_name": "new.md"}
+            "move_page", {"rewrite_links": False, "name": "old.md", "new_name": "new.md"}
         )
 
     assert result.is_error is True
@@ -3354,7 +3354,7 @@ async def test_move_page_delete_404_surfaces_atomicity_message_not_generic_404()
     server = _build(handler)
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool(
-            "move_page", {"name": "old.md", "new_name": "new.md"}
+            "move_page", {"rewrite_links": False, "name": "old.md", "new_name": "new.md"}
         )
 
     assert result.is_error is True
@@ -3376,7 +3376,7 @@ async def test_move_page_delete_5xx_returns_atomicity_caveat_error() -> None:
     server = _build(handler)
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool(
-            "move_page", {"name": "old.md", "new_name": "new.md"}
+            "move_page", {"rewrite_links": False, "name": "old.md", "new_name": "new.md"}
         )
 
     assert result.is_error is True
@@ -3398,7 +3398,7 @@ async def test_move_page_delete_timeout_returns_atomicity_caveat_error() -> None
     server = _build(handler)
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool(
-            "move_page", {"name": "old.md", "new_name": "new.md"}
+            "move_page", {"rewrite_links": False, "name": "old.md", "new_name": "new.md"}
         )
 
     assert result.is_error is True
@@ -3418,7 +3418,7 @@ async def test_move_page_destination_write_413_returns_tool_error() -> None:
     server = _build(handler)
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool(
-            "move_page", {"name": "old.md", "new_name": "new.md"}
+            "move_page", {"rewrite_links": False, "name": "old.md", "new_name": "new.md"}
         )
 
     assert result.is_error is True
@@ -3436,7 +3436,7 @@ async def test_move_page_read_5xx_returns_tool_error() -> None:
     server = _build(handler)
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool(
-            "move_page", {"name": "old.md", "new_name": "new.md"}
+            "move_page", {"rewrite_links": False, "name": "old.md", "new_name": "new.md"}
         )
 
     assert result.is_error is True
@@ -3455,7 +3455,7 @@ async def test_move_page_ack_envelope_when_new_etag_header_missing() -> None:
     server = _build(handler)
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool(
-            "move_page", {"name": "old.md", "new_name": "new.md"}
+            "move_page", {"rewrite_links": False, "name": "old.md", "new_name": "new.md"}
         )
 
     assert result.is_error is False
@@ -3481,7 +3481,7 @@ async def test_move_page_does_not_delete_on_destination_collision() -> None:
     server = _build(handler)
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool(
-            "move_page", {"name": "old.md", "new_name": "new.md"}
+            "move_page", {"rewrite_links": False, "name": "old.md", "new_name": "new.md"}
         )
 
     assert result.is_error is True
@@ -5283,7 +5283,7 @@ async def test_body_cap_fires_on_move_page_when_source_body_is_oversized() -> No
     server = _build(handler)
     async with Client(server, raise_exceptions=True) as client:
         result = await client.call_tool(
-            "move_page", {"name": "src.md", "new_name": "dst.md"}
+            "move_page", {"rewrite_links": False, "name": "src.md", "new_name": "dst.md"}
         )
 
     assert result.is_error is True
@@ -5376,8 +5376,8 @@ def test_check_body_size_uses_utf8_byte_count_not_codepoint_count() -> None:
         ("write_page", {"name": "a", "content": "  "}, "content must not be empty"),
         ("create_page", {"name": "", "content": "x"}, "name must not be empty"),
         ("delete_page", {"name": ""}, "name must not be empty"),
-        ("move_page", {"name": "", "new_name": "b"}, "name must not be empty"),
-        ("move_page", {"name": "a", "new_name": ""}, "name must not be empty"),
+        ("move_page", {"rewrite_links": False, "name": "", "new_name": "b"}, "name must not be empty"),
+        ("move_page", {"rewrite_links": False, "name": "a", "new_name": ""}, "name must not be empty"),
         ("append_to_page", {"name": "a", "text": ""}, "text must not be empty"),
         ("prepend_to_page", {"name": "a", "content": ""}, "content must not be empty"),
         (

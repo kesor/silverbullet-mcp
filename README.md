@@ -15,6 +15,11 @@ shape, paging, preconditions and errors.
   on a concurrent edit): `append_to_page`, `prepend_to_page`,
   `patch_page_lines`, `patch_page_replace`, `check_task`
 - Tasks: `list_tasks`
+- Attachments (non-`.md` files by exact path, base64, byte-exact):
+  `read_attachment`, `write_attachment`, `move_attachment`,
+  `delete_attachment`. Both move tools rewrite backlinks by default.
+- Server: `server_info` (version), `eval_lua` (needs SilverBullet's
+  Runtime API, i.e. Chrome on the server)
 - Resource: `silverbullet://page/{name}`
 - Journal tools, only when enabled (they read the space directory
   directly): `search_pages`, `pages_touching_topic`, `find_backlinks`,

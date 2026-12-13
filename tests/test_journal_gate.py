@@ -40,6 +40,12 @@ SB_TOOL_NAMES = {
     "check_task",
     "list_tasks",
     "create_page",
+    "read_attachment",
+    "write_attachment",
+    "move_attachment",
+    "delete_attachment",
+    "server_info",
+    "eval_lua",
 }
 
 

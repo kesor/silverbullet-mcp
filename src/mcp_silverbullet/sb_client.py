@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import httpx2 as httpx
@@ -109,6 +109,39 @@ class SBClient:
         _raise_for_status(response)
         return True
 
+    async def read_file(
+        self, path: str, *, start: int | None = None, end: int | None = None
+    ) -> tuple[bytes, PageMeta, str | None]:
+        """Read a file, or the bytes ``start``..``end`` of it.
+
+        ``end`` is inclusive, like an HTTP range. SilverBullet answers a range
+        with 206 and the slice; a server that ignores the header answers 200
+        with everything, and the caller slices.
+        """
+        headers = {}
+        if start is not None and end is not None:
+            headers["Range"] = f"bytes={start}-{end}"
+        response = await self._client.get(f"/.fs/{path}", headers=headers)
+        if response.status_code == 416:
+            # The range starts past the end of the file: nothing left to read,
+            # which is what a caller walking offsets wants to hear. The plain
+            # GET is what tells it how long the file is.
+            response = await self._client.get(f"/.fs/{path}")
+            meta = _meta_from_response(response, path)
+            if meta.size_bytes is None:
+                meta = replace(meta, size_bytes=len(response.content))
+            return b"", meta, response.headers.get("Content-Type")
+        _raise_for_status(response)
+        meta = _meta_from_response(response, path)
+        content = response.content
+        if start is not None and end is not None and response.status_code == 200:
+            # The server sent the whole file, so its length is the size even
+            # when the X-Content-Length header is missing.
+            if meta.size_bytes is None:
+                meta = replace(meta, size_bytes=len(content))
+            content = content[start : end + 1]
+        return content, meta, response.headers.get("Content-Type")
+
     async def write_page(
         self,
         name: str,
@@ -117,28 +150,45 @@ class SBClient:
         if_match: str | None = None,
         if_none_match: bool = False,
     ) -> PageMeta:
+        return await self.write_file(
+            name,
+            content.encode("utf-8"),
+            "text/markdown",
+            if_match=if_match,
+            if_none_match=if_none_match,
+        )
+
+    async def write_file(
+        self,
+        path: str,
+        data: bytes,
+        content_type: str,
+        *,
+        if_match: str | None = None,
+        if_none_match: bool = False,
+    ) -> PageMeta:
         headers = dict(_WRITE_HEADERS)
-        headers["Content-Type"] = "text/markdown"
+        headers["Content-Type"] = content_type
         now_ms = _epoch_ms()
         headers["X-Created"] = str(now_ms)
         headers["X-Last-Modified"] = str(now_ms)
-        headers["X-Content-Length"] = str(len(content.encode("utf-8")))
+        headers["X-Content-Length"] = str(len(data))
         if if_match is not None:
             headers["If-Match"] = if_match
         elif if_none_match:
             headers["If-None-Match"] = "*"
 
         response = await self._client.put(
-            f"/.fs/{name}",
-            content=content,
+            f"/.fs/{path}",
+            content=data,
             headers=headers,
         )
         _raise_for_status(response)
-        meta = _meta_from_response(response, name)
+        meta = _meta_from_response(response, path)
         return PageMeta(
-            name=name,
+            name=path,
             etag=meta.etag,
-            size_bytes=len(content.encode("utf-8")),
+            size_bytes=len(data),
             last_modified_ms=meta.last_modified_ms,
             created_ms=meta.created_ms,
         )
@@ -172,6 +222,29 @@ class SBClient:
             for item in data
             if isinstance(item, dict) and "name" in item
         ]
+
+    async def server_version(self) -> str | None:
+        response = await self._client.get("/.ping")
+        _raise_for_status(response)
+        return response.headers.get("X-Server-Version")
+
+    async def eval_lua(self, code: str, *, script: bool, timeout_s: int) -> Any:
+        response = await self._client.post(
+            "/.runtime/lua_script" if script else "/.runtime/lua",
+            content=code.encode("utf-8"),
+            headers={"X-Timeout": str(timeout_s)},
+            timeout=timeout_s + 5,
+        )
+        try:
+            data = response.json()
+        except ValueError:
+            data = None
+        if response.status_code == 200 and isinstance(data, dict):
+            return data.get("result")
+        if isinstance(data, dict) and "error" in data:
+            raise ServerError(f"runtime API {response.status_code}: {data['error']}")
+        _raise_for_status(response)
+        raise ServerError(f"unexpected runtime API response: {response.status_code}")
 
     async def read_page_meta(self, name: str) -> PageMeta:
         async with self._client.stream("GET", f"/.fs/{name}") as response:
