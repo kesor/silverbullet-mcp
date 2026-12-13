@@ -34,7 +34,10 @@ FACTS = {
     **{name: ["dry_run", "max_retries", "if_match"] for name in EDIT_TOOLS},
 }
 INSTRUCTION_FACTS = ["Foo.txt.md", "name_resolution", "complete=false"]
-DESCRIPTION_BUDGET = 7500
+# A ceiling on the whole tool surface, not a per-tool rule: 21 tools at about
+# 380 characters each keeps the list near 8k while leaving room for one more
+# tool before anyone has to cut prose again.
+DESCRIPTION_BUDGET = 8000
 TICKET_TAG = re.compile(r"\b(T\d{1,3}[a-z]?|v1\.\d)\b")
 
 

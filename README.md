@@ -14,6 +14,8 @@ shape, paging, preconditions and errors.
 - Edits (read, edit, write back with `If-Match`; `dry_run`, auto-retry
   on a concurrent edit): `append_to_page`, `prepend_to_page`,
   `patch_page_lines`, `patch_page_replace`, `check_task`
+- Search: `search_index` (SilverBullet's server-side index; no page bodies
+  travel)
 - Tasks: `list_tasks`
 - Attachments (non-`.md` files by exact path, base64, byte-exact):
   `read_attachment`, `write_attachment`, `move_attachment`,

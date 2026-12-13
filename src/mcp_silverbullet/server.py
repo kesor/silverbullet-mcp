@@ -1132,6 +1132,42 @@ def register_tools(
         return {"result": result}
 
     @mcp.tool(
+        title="Search pages",
+        description=(
+            "Search page bodies through SilverBullet's server-side index "
+            "without reading pages. Returns {items: [{page, line, heading?, "
+            "excerpt, highlights}], total, partial}; `page` carries the .md "
+            "suffix, so read_page takes it as is. mode: words (all words, "
+            "any order), phrase, or natural (semantic; needs a model, "
+            "otherwise the result says so in `notice`)."
+        ),
+    )
+    async def search_index(
+        query: str, limit: int = 10, mode: str = "words"
+    ) -> dict[str, object]:
+        _validate_nonempty_value(query, label="query")
+        if mode not in ("words", "phrase", "natural"):
+            raise ToolError("mode must be one of: words, phrase, natural")
+        if limit < 1:
+            raise ToolError("limit must be >= 1")
+        async with _translate_sb_errors(""):
+            result = await sb_client.search_index(
+                query, mode=mode, limit=limit
+            )
+        items = [
+            {**match, "page": _normalize_page_name(str(match.get("page", "")))}
+            for match in result.get("items", [])
+        ]
+        payload: dict[str, object] = {
+            "items": items,
+            "total": result.get("total", len(items)),
+            "partial": result.get("partial", False),
+        }
+        if result.get("notice"):
+            payload["notice"] = result["notice"]
+        return payload
+
+    @mcp.tool(
         title="List pages",
         description=(
             "List pages as {result, total, offset, next_offset}. Each row"
