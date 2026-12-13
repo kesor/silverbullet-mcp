@@ -46,6 +46,7 @@ SB_TOOL_NAMES = {
     "delete_attachment",
     "server_info",
     "eval_lua",
+    "search_index",
 }
 
 

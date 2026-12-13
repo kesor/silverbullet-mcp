@@ -246,6 +246,27 @@ class SBClient:
         _raise_for_status(response)
         raise ServerError(f"unexpected runtime API response: {response.status_code}")
 
+    async def search_index(
+        self,
+        query: str,
+        *,
+        mode: str | None = None,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """Query SilverBullet's server-side index (``POST /.search/query``).
+
+        Full text, and semantic where the space has a model: no page bodies
+        travel, which is why this beats reading pages to find something.
+        """
+        body: dict[str, Any] = {"query": query}
+        if mode is not None:
+            body["mode"] = mode
+        if limit is not None:
+            body["limit"] = limit
+        response = await self._client.post("/.search/query", json=body)
+        _raise_for_status(response)
+        return response.json()
+
     async def read_page_meta(self, name: str) -> PageMeta:
         async with self._client.stream("GET", f"/.fs/{name}") as response:
             _raise_for_status(response)

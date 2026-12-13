@@ -161,6 +161,7 @@ async def test_full_initialize_then_read_page_roundtrip_over_http() -> None:
                         "prepend_to_page",
                         "read_attachment",
                         "read_page",
+                        "search_index",
                         "server_info",
                         "write_attachment",
                         "write_page",
@@ -289,7 +290,7 @@ async def test_jwt_mode_accepts_valid_jwt_and_rejects_expired(
                     init = await session.initialize()
                     assert init.server_info.name == "mcp-silverbullet"
                     tools = await session.list_tools()
-                    assert len(tools.tools) == 20
+                    assert len(tools.tools) == 21
 
             expired_token = pyjwt.encode(
                 {

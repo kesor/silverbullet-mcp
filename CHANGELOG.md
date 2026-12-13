@@ -4,6 +4,16 @@ All notable changes to `mcp-silverbullet` are recorded here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased] — search the index
+
+### Added
+
+- `search_index(query, limit=10, mode="words")`: page-body search through
+  SilverBullet's own server-side index (`POST /.search/query`), so finding a
+  page no longer means reading them. Page names come back with the `.md`
+  suffix `read_page` expects. `mode` is words, phrase or natural (semantic,
+  where the space has a model).
+
 ## [Unreleased] — attachments, backlinks, runtime
 
 ### Added
